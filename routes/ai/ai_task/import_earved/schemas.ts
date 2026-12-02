@@ -55,6 +55,20 @@ export const ImportErrorSchema = z.object({
   number: z.string().default(''),
   asutusid: z.string().default(''),
   error: z.string().default(''),
+  rekv_id: z.number().nullable().optional(),
+  raamatupidaja: z.string().nullable().optional(),
+});
+
+/**
+ * Результат отправки уведомления об ошибке импорта получателю (акцептанту FinBit / учреждению)
+ */
+export const ImportErrorNotificationSchema = z.object({
+  email: z.string().nullable().optional(),
+  raamatupidaja: z.string().nullable().optional(),
+  invoicesCount: z.number().default(0),
+  numbers: z.array(z.string()).default([]),
+  success: z.boolean(),
+  error: z.string().nullable().optional(),
 });
 
 /**
@@ -80,6 +94,8 @@ export const ImportEarvedResultSchema = z.object({
   imported: z.array(ImportedInvoiceSchema).default([]),
   /** Счета с ошибкой импорта */
   errors: z.array(ImportErrorSchema).default([]),
+  /** Результаты отправки уведомлений об ошибках импорта акцептантам FinBit */
+  errorNotifications: z.array(ImportErrorNotificationSchema).optional(),
   /** Счета, пропущенные из-за отсутствия контр-агента в базе */
   skipped: z.array(SkippedInvoiceSchema).default([]),
   /** Рег.коды организаций, которых нет в libs.asutus */

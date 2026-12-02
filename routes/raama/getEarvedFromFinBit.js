@@ -660,6 +660,132 @@ function toArray(value) {
 }
 
 /**
+ * Извлекает список кандидатов-согласующих из BPM счета FinBit в порядке приоритета:
+ * 1) согласующие (rolli !== 'creator') с конца массива к началу (последний акцептовавший — первый);
+ * 2) создатели круга согласования ('creator') с конца к началу как резерв.
+ * @param {Object} inv элемент батча {id, data: {bpm: [...]}}
+ * @returns {string[]} уникальные непустые имена
+ */
+function extractBpmCandidatesFromInvoice(inv) {
+    const data = (inv && inv.data && typeof inv.data === 'object') ? inv.data : (inv || {});
+    const bpmList = toArray(data.bpm);
+    if (!bpmList.length) {
+        return [];
+    }
+
+    const seen = {};
+    const verifiers = [];
+    const creators = [];
+
+    for (let i = bpmList.length - 1; i >= 0; i--) {
+        const entry = bpmList[i];
+        if (!entry || typeof entry !== 'object') continue;
+        const isik = entry.isik !== undefined && entry.isik !== null ? String(entry.isik).trim() : '';
+        if (!isik) continue;
+        const key = isik.toUpperCase();
+        if (seen[key]) continue;
+        seen[key] = true;
+
+        const rolli = entry.rolli !== undefined && entry.rolli !== null ? String(entry.rolli).trim().toLowerCase() : '';
+        if (rolli === 'creator') {
+            creators.push(isik);
+        } else {
+            verifiers.push(isik);
+        }
+    }
+
+    return verifiers.concat(creators);
+}
+
+/**
+ * Обогащает массив ошибок docs.sp_loe_earved полями rekv_id, raamatupidaja и bpm_candidates
+ * из исходного JSON счетов батча (на случай, если SQL вернул неполный объект ошибки или в BPM несколько участников).
+ * @param {Array} batchErrors
+ * @param {Array} invoices массив исходных счетов батча
+ * @param {number|null} defaultRekvId
+ * @returns {Array}
+ */
+function enrichBatchErrors(batchErrors, invoices, defaultRekvId) {
+    const errList = toArray(batchErrors);
+    if (!errList.length) {
+        return [];
+    }
+    const invList = Array.isArray(invoices) ? invoices : [];
+    const byNumberAndSeller = {};
+    const byNumber = {};
+
+    invList.forEach(function (inv) {
+        if (!inv || typeof inv !== 'object') return;
+        const data = (inv.data && typeof inv.data === 'object') ? inv.data : inv;
+        const nr = data.number !== undefined && data.number !== null ? String(data.number).trim() : '';
+        const seller = data.asutusid !== undefined && data.asutusid !== null ? String(data.asutusid).trim() : '';
+        if (nr) {
+            if (seller && !byNumberAndSeller[nr + '|' + seller]) {
+                byNumberAndSeller[nr + '|' + seller] = inv;
+            }
+            if (!byNumber[nr]) {
+                byNumber[nr] = inv;
+            }
+        }
+    });
+
+    return errList.map(function (errItem) {
+        if (!errItem || typeof errItem !== 'object') {
+            return errItem;
+        }
+        const enriched = Object.assign({}, errItem);
+        const nr = enriched.number !== undefined && enriched.number !== null ? String(enriched.number).trim() : '';
+        const seller = enriched.asutusid !== undefined && enriched.asutusid !== null ? String(enriched.asutusid).trim() : '';
+        const matchedInv = (nr && seller && byNumberAndSeller[nr + '|' + seller])
+            ? byNumberAndSeller[nr + '|' + seller]
+            : (nr ? byNumber[nr] : null);
+        const invData = (matchedInv && matchedInv.data && typeof matchedInv.data === 'object')
+            ? matchedInv.data
+            : (matchedInv || null);
+
+        if (!enriched.rekv_id) {
+            const fallbackRekv = defaultRekvId || (invData && invData.rekvid ? Number(invData.rekvid) : null);
+            if (fallbackRekv) {
+                enriched.rekv_id = Number(fallbackRekv);
+            }
+        }
+
+        const bpmCandidates = matchedInv ? extractBpmCandidatesFromInvoice(matchedInv) : [];
+        const existingAccountant = enriched.raamatupidaja !== undefined && enriched.raamatupidaja !== null
+            ? String(enriched.raamatupidaja).trim()
+            : '';
+
+        if (!existingAccountant && bpmCandidates.length > 0) {
+            enriched.raamatupidaja = bpmCandidates[0];
+        }
+
+        if (bpmCandidates.length > 0) {
+            const mergedCandidates = [];
+            const seenCand = {};
+            if (enriched.raamatupidaja) {
+                const top = String(enriched.raamatupidaja).trim();
+                if (top) {
+                    seenCand[top.toUpperCase()] = true;
+                    mergedCandidates.push(top);
+                }
+            }
+            bpmCandidates.forEach(function (c) {
+                const key = c.toUpperCase();
+                if (!seenCand[key]) {
+                    seenCand[key] = true;
+                    mergedCandidates.push(c);
+                }
+            });
+            if (mergedCandidates.length > 0) {
+                enriched.bpm_candidates = mergedCandidates;
+            }
+        }
+
+        return enriched;
+    });
+}
+
+/**
  * Выполняет SQL-запрос docs.sp_loe_earved к БД
  * Поддерживает:
  * 1. Одиночный батч или массив счетов: SELECT * FROM docs.sp_loe_earved($1::INTEGER, $2::JSONB);
@@ -707,7 +833,7 @@ async function loeEarved(userId, jsonOrBatches) {
 
                 // структурированный результат процедуры: созданные документы и ошибки по отдельным счетам
                 const batchImported = toArray(row.imported);
-                const batchErrors = toArray(row.errors);
+                const batchErrors = enrichBatchErrors(row.errors, parsedArray, b.rekvId);
                 const importedCount = Array.isArray(row.imported)
                     ? batchImported.length
                     : ((row.result !== undefined && row.result !== null) ? Number(row.result) : fetchedCount);
@@ -782,7 +908,7 @@ async function loeEarved(userId, jsonOrBatches) {
         }
 
         const singleImported = toArray(row.imported);
-        const singleErrors = toArray(row.errors);
+        const singleErrors = enrichBatchErrors(row.errors, parsedArray, null);
         const importedCount = Array.isArray(row.imported)
             ? singleImported.length
             : ((row.result !== undefined && row.result !== null) ? Number(row.result) : fetchedCount);
@@ -1038,6 +1164,8 @@ exports.runPostTaskInBackground = runPostTaskInBackground;
 exports.formatTaskErrorEmail = formatTaskErrorEmail;
 exports.getTaskSmtpConfig = getTaskSmtpConfig;
 exports.getAccountantEmails = getAccountantEmails;
+exports.extractBpmCandidatesFromInvoice = extractBpmCandidatesFromInvoice;
+exports.enrichBatchErrors = enrichBatchErrors;
 exports.isBlockedEmail = isBlockedEmail;
 exports.BLOCKED_EMAILS = BLOCKED_EMAILS;
 exports.deps = deps;

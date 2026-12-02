@@ -106,17 +106,34 @@ describe('Субагент import_earved', () => {
     ).toBe('Imporditud 2 arvet (leitud: 2)');
   });
 
-  it('extractImportTotals и buildImportSummary учитывают imported и errors (частичный успех)', () => {
+  it('extractImportTotals и buildImportSummary учитывают imported, errors и error_notifications (частичный успех)', () => {
     const totals = extractImportTotals({
-      totalFetched: 3,
-      totalImported: 2,
+      totalFetched: 21,
+      totalImported: 7,
       totalFailed: 1,
       imported: [
         { doc_id: 55, number: 'N1', rekv_id: 63 },
         { doc_id: 56, number: 'N3', rekv_id: 63 },
         { number: 'без doc_id' },
       ],
-      errors: [{ number: 'N2', asutusid: '112', error: 'Viga: asutus ei leidnud' }],
+      errors: [
+        {
+          number: '10577940',
+          asutusid: '10137319',
+          rekv_id: 106,
+          raamatupidaja: 'JELENA VEREŠTŠAGINA',
+          error: 'Viga Db:550000 Kr:201000 puudub eelarve koodid: Eelarve',
+        },
+      ],
+      error_notifications: [
+        {
+          email: 'jelena.verestsagina@narva.ee',
+          raamatupidaja: 'JELENA VEREŠTŠAGINA',
+          invoicesCount: 1,
+          numbers: ['10577940'],
+          success: true,
+        },
+      ],
       source_log_id: 400,
     });
 
@@ -126,7 +143,29 @@ describe('Субагент import_earved', () => {
     ]);
     expect(totals.totalFailed).toBe(1);
     expect(buildImportSummary(totals)).toBe(
-      'Imporditud 2 arvet (leitud: 3). Vigu: 1 (N2: Viga: asutus ei leidnud)'
+      'Imporditud 7 arvet (leitud: 21). Vigu: 1 (10577940: Viga Db:550000 Kr:201000 puudub eelarve koodid: Eelarve). Veateade saadetud: jelena.verestsagina@narva.ee'
+    );
+  });
+
+  it('buildImportSummary отражает неотправленное уведомление об ошибке, если получатель не найден', () => {
+    const totals = extractImportTotals({
+      totalFetched: 5,
+      totalImported: 4,
+      totalFailed: 1,
+      errors: [{ number: 'N2', asutusid: '112', error: 'Viga: asutus ei leidnud' }],
+      error_notifications: [
+        {
+          email: null,
+          invoicesCount: 1,
+          numbers: ['N2'],
+          success: false,
+          error: 'Recipient email is missing',
+        },
+      ],
+    });
+
+    expect(buildImportSummary(totals)).toBe(
+      'Imporditud 4 arvet (leitud: 5). Vigu: 1 (N2: Viga: asutus ei leidnud). Veateade saatmata (1): saaja puudub: Recipient email is missing'
     );
   });
 

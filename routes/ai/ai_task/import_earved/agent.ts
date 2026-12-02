@@ -16,6 +16,15 @@ export interface ImportEarvedOptions {
   maxTimeoutMs?: number;
 }
 
+export interface ExtractedErrorNotification {
+  email: string | null;
+  raamatupidaja?: string | null;
+  invoicesCount: number;
+  numbers: string[];
+  success: boolean;
+  error?: string | null;
+}
+
 /**
  * Извлекает из result лога импорта итоговые счетчики и список пропущенных счетов
  */
@@ -25,7 +34,8 @@ export function extractImportTotals(result: unknown): {
   totalSkipped: number;
   totalFailed: number;
   imported: Array<{ doc_id: number; number: string; rekv_id?: number | null }>;
-  errors: Array<{ number: string; asutusid: string; error: string }>;
+  errors: Array<{ number: string; asutusid: string; error: string; rekv_id?: number | null; raamatupidaja?: string | null }>;
+  errorNotifications?: ExtractedErrorNotification[];
   skipped: Array<{ number: string; asutusid: string; rekvId?: number | null }>;
   missing: string[];
   sourceLogId: number | null;
@@ -64,12 +74,37 @@ export function extractImportTotals(result: unknown): {
         }))
     : [];
   const errors = Array.isArray(obj.errors)
-    ? (obj.errors as Array<Record<string, unknown>>).map((e) => ({
-        number: e && e.number !== undefined && e.number !== null ? String(e.number) : '',
-        asutusid: e && e.asutusid !== undefined && e.asutusid !== null ? String(e.asutusid) : '',
-        error: e && e.error !== undefined && e.error !== null ? String(e.error) : '',
-      }))
+    ? (obj.errors as Array<Record<string, unknown>>).map((e) => {
+        const base: {
+          number: string;
+          asutusid: string;
+          error: string;
+          rekv_id?: number | null;
+          raamatupidaja?: string | null;
+        } = {
+          number: e && e.number !== undefined && e.number !== null ? String(e.number) : '',
+          asutusid: e && e.asutusid !== undefined && e.asutusid !== null ? String(e.asutusid) : '',
+          error: e && e.error !== undefined && e.error !== null ? String(e.error) : '',
+        };
+        if (e && e.rekv_id !== undefined) {
+          base.rekv_id = typeof e.rekv_id === 'number' ? e.rekv_id : null;
+        }
+        if (e && e.raamatupidaja !== undefined) {
+          base.raamatupidaja = e.raamatupidaja !== null ? String(e.raamatupidaja) : null;
+        }
+        return base;
+      })
     : [];
+  const errorNotifications: ExtractedErrorNotification[] | undefined = Array.isArray(obj.error_notifications)
+    ? (obj.error_notifications as Array<Record<string, unknown>>).map((n) => ({
+        email: n && typeof n.email === 'string' && n.email.trim() !== '' ? n.email.trim() : null,
+        raamatupidaja: n && typeof n.raamatupidaja === 'string' ? n.raamatupidaja : null,
+        invoicesCount: toNum(n?.invoicesCount),
+        numbers: Array.isArray(n?.numbers) ? (n.numbers as unknown[]).map((v) => String(v)) : [],
+        success: Boolean(n && n.success === true),
+        error: n && typeof n.error === 'string' ? n.error : null,
+      }))
+    : undefined;
   const missing = Array.isArray(obj.missing)
     ? (obj.missing as unknown[]).map((v) => String(v).trim()).filter((v) => v !== '')
     : [];
@@ -81,6 +116,7 @@ export function extractImportTotals(result: unknown): {
     totalFailed: toNum(obj.totalFailed) || errors.length,
     imported,
     errors,
+    ...(errorNotifications !== undefined ? { errorNotifications } : {}),
     skipped,
     missing,
     sourceLogId: typeof obj.source_log_id === 'number' ? obj.source_log_id : null,
@@ -101,6 +137,24 @@ export function buildImportSummary(totals: ReturnType<typeof extractImportTotals
       .map((e) => `${e.number || '?'}: ${e.error}`)
       .join('; ');
     summary += `. Vigu: ${totals.totalFailed}${examples ? ` (${examples})` : ''}`;
+
+    if (totals.errorNotifications && totals.errorNotifications.length > 0) {
+      const sentEmails = totals.errorNotifications
+        .filter((n) => n.success && n.email)
+        .map((n) => n.email as string);
+      const failedNotifs = totals.errorNotifications.filter((n) => !n.success);
+
+      if (sentEmails.length > 0) {
+        summary += `. Veateade saadetud: ${sentEmails.join(', ')}`;
+      }
+      if (failedNotifs.length > 0) {
+        const failDetails = failedNotifs
+          .slice(0, 2)
+          .map((n) => `${n.email || 'saaja puudub'}: ${n.error || 'viga'}`)
+          .join('; ');
+        summary += `. Veateade saatmata (${failedNotifs.length}): ${failDetails}`;
+      }
+    }
   }
   return summary;
 }

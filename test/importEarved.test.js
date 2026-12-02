@@ -5,6 +5,16 @@ db.queryDb = jest.fn();
 
 const importEarved = require('../routes/raama/importEarved');
 
+const mockMailer = {
+    escapeHtml: importEarved.deps.sendFinBitReport.escapeHtml,
+    BLOCKED_EMAILS: importEarved.deps.sendFinBitReport.BLOCKED_EMAILS,
+    isBlockedEmail: importEarved.deps.sendFinBitReport.isBlockedEmail,
+    getUserMailAccount: jest.fn(),
+    getRobotSmtpConfig: jest.fn(),
+    sendHtmlEmail: jest.fn()
+};
+importEarved.deps.sendFinBitReport = mockMailer;
+
 const makeRes = () => ({
     send: jest.fn().mockReturnThis(),
     status: jest.fn().mockReturnThis()
@@ -12,12 +22,21 @@ const makeRes = () => ({
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const inv = (number, asutusid) => ({id: 0, data: {number: number, asutusid: asutusid}});
+const inv = (number, asutusid, bpm) => ({
+    id: 0,
+    data: Object.assign(
+        {number: number, asutusid: asutusid},
+        bpm ? {bpm: bpm} : {}
+    )
+});
 
 describe('importEarved unit tests', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         db.queryDb.mockReset();
+        mockMailer.getUserMailAccount.mockReset();
+        mockMailer.getRobotSmtpConfig.mockReset();
+        mockMailer.sendHtmlEmail.mockReset();
     });
 
     test('Частичный импорт: счета с отсутствующим контр-агентом пропускаются, остальные уходят в docs.sp_loe_earved', async () => {
@@ -149,23 +168,34 @@ describe('importEarved unit tests', () => {
         expect(db.queryDb.mock.calls[4][1][1]).toContain('Viga: test');
     });
 
-    const runWithProcedureRow = async (row, logId) => {
+    const runWithProcedureRow = async (row, logId, recipientRows, sourceInvoices) => {
         const req = {query: {}, body: {user_id: 11770, log_id: 400}, params: {}};
         const res = makeRes();
+        const arvedList = sourceInvoices || [inv('N1', 111), inv('N2', 112)];
+        const hasErrors = row && Number(row.error_code || 0) === 0 && Array.isArray(row.errors) && row.errors.length > 0;
+
         db.queryDb
-            .mockReturnValueOnce(Promise.resolve({data: [{id: logId}]})) // createLog
-            .mockReturnValueOnce(Promise.resolve({data: [{id: 400, flow: 'getEarved', source_log_id: null}]}))
+            .mockReturnValueOnce(Promise.resolve({data: [{id: logId}]})) // 0: createLog
+            .mockReturnValueOnce(Promise.resolve({data: [{id: 400, flow: 'getEarved', source_log_id: null}]})) // 1: findSourceLogId
             .mockReturnValueOnce(Promise.resolve({
                 data: [{
-                    arved: [{rekvId: 63, userId: 11770, count: 2, arved: [inv('N1', 111), inv('N2', 112)]}],
+                    arved: [{rekvId: 63, userId: 11770, count: arvedList.length, arved: arvedList}],
                     changes: []
                 }]
-            }))
-            .mockReturnValueOnce(Promise.resolve({data: [row]}))
-            .mockReturnValueOnce(Promise.resolve({data: []})); // endLog
+            })) // 2: readSourceLog
+            .mockReturnValueOnce(Promise.resolve({data: [row]})); // 3: docs.sp_loe_earved
+
+        if (hasErrors) {
+            // 4: resolveImportErrorRecipients
+            db.queryDb.mockReturnValueOnce(Promise.resolve({data: recipientRows || []}));
+        }
+        // endLog (4 без ошибок, 5 при наличии ошибок)
+        db.queryDb.mockReturnValueOnce(Promise.resolve({data: []}));
+
         await importEarved.main(req, res);
         await wait(50);
-        return db.queryDb.mock.calls[4][1];
+        const lastCallIdx = db.queryDb.mock.calls.length - 1;
+        return db.queryDb.mock.calls[lastCallIdx][1];
     };
 
     test('Частичный успех: один счет с ошибкой, другой импортирован -> success, imported и errors в result', async () => {
@@ -210,6 +240,179 @@ describe('importEarved unit tests', () => {
         const params2 = await runWithProcedureRow({error_code: 4, result: 0, error_message: 'Puudub õigused'}, 613);
         expect(params2[0]).toBe('failed');
         expect(JSON.parse(params2[5])).toEqual({retryable: false});
+    });
+
+    describe('Уведомления об ошибках импорта акцептанту FinBit (агентский путь)', () => {
+        const smtpStub = {
+            host: 'mail.narva.ee',
+            port: 25,
+            secure: false,
+            auth: {user: 'palk', pass: 'secret'},
+            from: 'palk@narva.ee'
+        };
+
+        test('Частичный импорт (7 ок, 1 с ошибкой 10577940): отправляет письмо акцептанту из BPM и фиксирует error_notifications в result', async () => {
+            mockMailer.getUserMailAccount.mockReturnValueOnce(Promise.resolve({smtp: smtpStub}));
+            mockMailer.sendHtmlEmail.mockReturnValueOnce(Promise.resolve({
+                messageId: '<err-10577940@narva.ee>',
+                response: '250 2.0.0 Ok'
+            }));
+
+            const sourceInvoices = [
+                inv('10577939', 10137319),
+                inv('10577940', 10137319, [
+                    {kpv: '2026-12-01', isik: 'NATALJA NETŠAJEVA', rolli: 'creator'},
+                    {kpv: '2026-12-01 11:00:00', isik: 'ANNA ZUBOVA', rolli: 'VERIFIED'},
+                    {kpv: '2026-12-01 14:20:00', isik: 'JELENA VEREŠTŠAGINA', rolli: 'VERIFIED'}
+                ])
+            ];
+
+            // Даже если SQL вернул ошибку без raamatupidaja, loeEarved обогащает её из BPM исходного батча
+            const params = await runWithProcedureRow(
+                {
+                    error_code: 0,
+                    result: 1,
+                    error_message: 'Arve nr.10577939 importeeritud (id: 901); Arve nr.10577940 viga: Viga Db:550000 Kr:201000 puudub eelarve koodid: Eelarve; ',
+                    imported: [{doc_id: 901, number: '10577939', rekv_id: 106}],
+                    errors: [{
+                        number: '10577940',
+                        asutusid: '10137319',
+                        error: 'Viga Db:550000 Kr:201000 puudub eelarve koodid: Eelarve'
+                    }]
+                },
+                620,
+                [{
+                    idx: 0,
+                    email: 'jelena.verestsagina@narva.ee',
+                    matched_isik: 'JELENA VEREŠTŠAGINA',
+                    asutus_nimetus: 'Narva Kesklinna Kool',
+                    hankija_nimetus: 'Infotark AS'
+                }],
+                sourceInvoices
+            );
+
+            // Проверяем SQL-запрос поиска получателя (CTE + LEFT JOIN LATERAL + список кандидатов BPM + фильтр BLOCKED_EMAILS)
+            const recipientSql = db.queryDb.mock.calls[4][0];
+            const recipientSqlParams = db.queryDb.mock.calls[4][1];
+            expect(recipientSql).toContain('LEFT JOIN LATERAL');
+            expect(recipientSql).toContain("translate(upper(btrim(u.ametnik)), 'ŠŽÕÄÖÜšžõäöü', 'SZOAOUSZOAOU')");
+            expect(recipientSqlParams[1]).toEqual(['vigane@narva.ee']);
+            const passedItems = JSON.parse(recipientSqlParams[0]);
+            expect(passedItems[0].candidates).toEqual([
+                'JELENA VEREŠTŠAGINA',
+                'ANNA ZUBOVA',
+                'NATALJA NETŠAJEVA'
+            ]);
+
+            // Письмо ушло акцептанту с деталями ошибки
+            expect(mockMailer.sendHtmlEmail).toHaveBeenCalledTimes(1);
+            const mailCall = mockMailer.sendHtmlEmail.mock.calls[0];
+            expect(mailCall[0]).toBe('jelena.verestsagina@narva.ee');
+            expect(mailCall[1]).toBe('Teavitus: e-arvete impordi viga (1 tk)');
+            expect(mailCall[2]).toContain('10577940');
+            expect(mailCall[2]).toContain('Infotark AS (10137319)');
+            expect(mailCall[2]).toContain('Narva Kesklinna Kool');
+            expect(mailCall[2]).toContain('Viga Db:550000 Kr:201000 puudub eelarve koodid: Eelarve');
+            expect(mailCall[3]).toContain('10577940');
+            expect(mailCall[4]).toBe(smtpStub);
+
+            // В result лога docs.sp_loe_earved сохранены error_notifications
+            expect(params[0]).toBe('success');
+            const resultJson = JSON.parse(params[2]);
+            expect(resultJson.error_notifications).toEqual([
+                expect.objectContaining({
+                    email: 'jelena.verestsagina@narva.ee',
+                    raamatupidaja: 'JELENA VEREŠTŠAGINA',
+                    invoicesCount: 1,
+                    numbers: ['10577940'],
+                    success: true,
+                    messageId: '<err-10577940@narva.ee>'
+                })
+            ]);
+        });
+
+        test('0 импортированных + 2 ошибки у разных бухгалтеров разных учреждений -> персональные письма каждому и failed лог', async () => {
+            mockMailer.getUserMailAccount.mockReturnValueOnce(Promise.reject(new Error('mail_password_missing')));
+            mockMailer.getRobotSmtpConfig.mockReturnValueOnce(Promise.resolve(smtpStub));
+            mockMailer.sendHtmlEmail
+                .mockReturnValueOnce(Promise.resolve({messageId: '<m-1>', response: '250 OK'}))
+                .mockReturnValueOnce(Promise.resolve({messageId: '<m-2>', response: '250 OK'}));
+
+            const params = await runWithProcedureRow(
+                {
+                    error_code: 0,
+                    result: 0,
+                    error_message: 'viga',
+                    imported: [],
+                    errors: [
+                        {number: 'INV-A', asutusid: '111', rekv_id: 106, raamatupidaja: 'Jelena V', error: 'Puudub eelarve'},
+                        {number: 'INV-B', asutusid: '222', rekv_id: 72, raamatupidaja: 'Mari M', error: 'TP kood ei ole kehtiv'}
+                    ]
+                },
+                621,
+                [
+                    {idx: 0, email: 'jelena@narva.ee', matched_isik: 'Jelena V', asutus_nimetus: 'Kool A', hankija_nimetus: 'Firma 1'},
+                    {idx: 1, email: 'mari@narva.ee', matched_isik: 'Mari M', asutus_nimetus: 'Kool B', hankija_nimetus: 'Firma 2'}
+                ],
+                [inv('INV-A', 111), inv('INV-B', 222)]
+            );
+
+            // Fallback SMTP на робота при отсутствии пароля у userId
+            expect(mockMailer.getRobotSmtpConfig).toHaveBeenCalledWith(106);
+
+            // Два отдельных письма: каждый получает ТОЛЬКО свой счет
+            expect(mockMailer.sendHtmlEmail).toHaveBeenCalledTimes(2);
+            expect(mockMailer.sendHtmlEmail.mock.calls[0][0]).toBe('jelena@narva.ee');
+            expect(mockMailer.sendHtmlEmail.mock.calls[0][2]).toContain('INV-A');
+            expect(mockMailer.sendHtmlEmail.mock.calls[0][2]).not.toContain('INV-B');
+
+            expect(mockMailer.sendHtmlEmail.mock.calls[1][0]).toBe('mari@narva.ee');
+            expect(mockMailer.sendHtmlEmail.mock.calls[1][2]).toContain('INV-B');
+            expect(mockMailer.sendHtmlEmail.mock.calls[1][2]).not.toContain('INV-A');
+
+            // Лог закрыт как failed (retryable=false), но уведомления уже отправлены!
+            expect(params[0]).toBe('failed');
+            expect(JSON.parse(params[5])).toEqual({retryable: false});
+            const resultJson = JSON.parse(params[2]);
+            expect(resultJson.error_notifications).toHaveLength(2);
+            expect(resultJson.error_notifications.every((n) => n.success === true)).toBe(true);
+        });
+
+        test('Адрес-заглушка vigane@narva.ee и сбой SMTP не роняют runImportInBackground', async () => {
+            mockMailer.getUserMailAccount.mockReturnValueOnce(Promise.resolve({smtp: smtpStub}));
+            mockMailer.sendHtmlEmail.mockReturnValueOnce(Promise.reject(new Error('connect ETIMEDOUT')));
+
+            const params = await runWithProcedureRow(
+                {
+                    error_code: 0,
+                    result: 1,
+                    error_message: 'ok + err',
+                    imported: [{doc_id: 10, number: 'OK-1', rekv_id: 63}],
+                    errors: [
+                        {number: 'BLOCKED-1', asutusid: '111', rekv_id: 63, error: 'Err 1'},
+                        {number: 'FAIL-SMTP-2', asutusid: '222', rekv_id: 63, error: 'Err 2'}
+                    ]
+                },
+                622,
+                [
+                    {idx: 0, email: 'vigane@narva.ee', matched_isik: null, asutus_nimetus: 'LK', hankija_nimetus: 'F1'},
+                    {idx: 1, email: 'real@narva.ee', matched_isik: 'Real User', asutus_nimetus: 'LK', hankija_nimetus: 'F2'}
+                ],
+                [inv('OK-1', 100), inv('BLOCKED-1', 111), inv('FAIL-SMTP-2', 222)]
+            );
+
+            // На vigane@narva.ee отправка не вызывается, вызывается только для real@narva.ee
+            expect(mockMailer.sendHtmlEmail).toHaveBeenCalledTimes(1);
+            expect(mockMailer.sendHtmlEmail.mock.calls[0][0]).toBe('real@narva.ee');
+
+            // Лог импорта успешно закрыт, ошибки отправки зафиксированы в error_notifications
+            expect(params[0]).toBe('success');
+            const resultJson = JSON.parse(params[2]);
+            expect(resultJson.error_notifications).toEqual([
+                expect.objectContaining({email: null, numbers: ['BLOCKED-1'], success: false, error: 'Recipient email is missing'}),
+                expect.objectContaining({email: 'real@narva.ee', numbers: ['FAIL-SMTP-2'], success: false, error: 'connect ETIMEDOUT'})
+            ]);
+        });
     });
 
     test('splitByMissingAsutus делит счета по всем батчам и обрабатывает пустой asutusid', () => {
