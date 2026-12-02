@@ -293,7 +293,12 @@ const Teatis = {
                         r.aadress                                     AS rekv_aadress,
                         r.regkood                                     AS rekv_regkood,
                         TRUE                                          AS select,
-                        COALESCE(l.status, '')                        AS status
+                        case
+                            when l.status is null and t.saadetud is not null
+                                then COALESCE(l.status, 'SAADETUD')
+                            when l.status is not null
+                                then l.status
+                            else '' end                               AS status
                     FROM
                         params                     p
                             JOIN      cur_teatised t ON t.rekvid = p.rekv_id
