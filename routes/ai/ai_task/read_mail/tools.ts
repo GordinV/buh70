@@ -732,9 +732,13 @@ export function parseIncomingEmail(
   // Извлечение отправителя (From)
   let fromAddress = metadata?.from;
   if (!fromAddress) {
-    const fromMatch = rawText.match(/From:\s*(?:[^\r\n<]*<)?([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i);
-    if (fromMatch) {
-      fromAddress = fromMatch[1].trim();
+    const unfoldedFromMatch = rawText.match(/^From:\s*([^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*)/im);
+    if (unfoldedFromMatch) {
+      const unfoldedFrom = unfoldedFromMatch[1].replace(/\r?\n[ \t]+/g, ' ').trim();
+      const addrMatch = unfoldedFrom.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
+      if (addrMatch) {
+        fromAddress = addrMatch[1].trim();
+      }
     }
   }
 

@@ -1110,6 +1110,39 @@ Date: Tue, 27 Oct 2026 02:00:15 +0000
       expect(sentMail.html).toContain('ksenia_maksimova@inbox.ru');
       expect(sentMail.html).toMatch(/teatis/i);
     });
+
+    it('должен извлекать email из многострочного заголовка From (077-20964) и от учреждений @narva.ee вместо unknown@client.ee', () => {
+      const foldedReply = `From: =?UTF-8?B?0JDRgNGF0LjRgtC10LrRgtC+0YAg0KLQsNGC0YzRj9C90LAg0JbRg9GA0LDQstC70LXQstCw?=
+ <zuravel07@gmail.com>
+To: =?UTF-8?B?w5VwcGV0YXN1?= <oppetasu@narva.ee>
+Subject: Re: Saadan dokument nr. 077-20964, 0770070108
+Date: Wed, 2 Dec 2026 14:25:07 +0200
+
+Tere! Saatsime Teile kirja.`;
+
+      const parsedFolded = readMailBackend.parseIncomingEmail(foldedReply, { uid: 3647 });
+      expect(parsedFolded).toEqual(
+        expect.objectContaining({
+          doc_number: '077-20964',
+          recipient_email: 'zuravel07@gmail.com',
+        })
+      );
+
+      const narvaReply = `From: Narva Linna Sotsiaalabiamet <sotsiaalabiamet@narva.ee>
+To: oppetasu@narva.ee
+Subject: Re: Saadan dokument nr. 072-42003, 0720107911
+Date: Wed, 2 Dec 2026 15:12:24 +0200
+
+Täname!`;
+
+      const parsedNarva = readMailBackend.parseIncomingEmail(narvaReply, { uid: 3648 });
+      expect(parsedNarva).toEqual(
+        expect.objectContaining({
+          doc_number: '072-42003',
+          recipient_email: 'sotsiaalabiamet@narva.ee',
+        })
+      );
+    });
   });
 });
 

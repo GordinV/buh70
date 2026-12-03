@@ -1344,8 +1344,8 @@ function parseIncomingEmail(rawEmail, meta) {
     var subjectMatch = headerSection.match(/^Subject:\s*([^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*)/im);
     var subject = subjectMatch ? decodeMimeWords(subjectMatch[1].replace(/\r?\n[ \t]+/g, ' ').trim()) : '';
 
-    var fromMatch = headerSection.match(/^From:\s*(.*)$/im);
-    var from = fromMatch ? decodeMimeWords(fromMatch[1].trim()) : '';
+    var fromMatch = headerSection.match(/^From:\s*([^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*)/im);
+    var from = fromMatch ? decodeMimeWords(fromMatch[1].replace(/\r?\n[ \t]+/g, ' ').trim()) : '';
 
     var dateMatch = headerSection.match(/^Date:\s*(.*)$/im);
     var dateStr = dateMatch ? dateMatch[1].trim() : (meta.date ? new Date(meta.date).toISOString() : new Date().toISOString());
@@ -1433,12 +1433,12 @@ function parseIncomingEmail(rawEmail, meta) {
             }
         }
 
-        // 3.6 Fallback на внешний From для не-bounce писем (ответы клиентов)
+        // 3.6 Fallback на внешний From для не-bounce писем (ответы клиентов, включая учреждения @narva.ee кроме oppetasu@narva.ee)
         if (!extracted && !isBounce && from) {
             var fromEmails = from.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [];
             for (var fri = 0; fri < fromEmails.length; fri++) {
                 var fromCand = fromEmails[fri].trim();
-                if (!isServiceEmailAddress(fromCand) && !/@narva\.ee$/i.test(fromCand)) {
+                if (!isServiceEmailAddress(fromCand)) {
                     extracted = fromCand;
                     break;
                 }
