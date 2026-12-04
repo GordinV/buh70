@@ -1182,13 +1182,24 @@ function sanitizeForJson(val) {
 
 function isBinaryOrAttachmentMimePart(partHeaders) {
     if (!partHeaders) return false;
+    var ctMatch = partHeaders.match(/Content-Type:\s*([^\r\n;]+)/i);
+    var ct = ctMatch ? ctMatch[1].trim().toLowerCase() : '';
+    // Вложенные исходные письма и DSN-отчеты (например, Axigen undeliverable.eml)
+    // часто имеют Content-Disposition: attachment, но содержат Subject с номером счета
+    if (ct === 'message/rfc822' ||
+        ct === 'message/rfc822-headers' ||
+        ct === 'text/rfc822-headers' ||
+        ct === 'message/delivery-status' ||
+        ct === 'message/global' ||
+        ct === 'message/global-headers' ||
+        ct === 'message/global-delivery-status') {
+        return false;
+    }
     var dispMatch = partHeaders.match(/Content-Disposition:\s*([^\r\n;]+)/i);
     if (dispMatch && /^\s*attachment\b/i.test(dispMatch[1])) {
         return true;
     }
-    var ctMatch = partHeaders.match(/Content-Type:\s*([^\r\n;]+)/i);
-    if (ctMatch) {
-        var ct = ctMatch[1].trim().toLowerCase();
+    if (ct) {
         if (ct.indexOf('application/') === 0 ||
             ct.indexOf('image/') === 0 ||
             ct.indexOf('audio/') === 0 ||

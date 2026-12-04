@@ -1143,6 +1143,58 @@ Täname!`;
         })
       );
     });
+
+    it('должен извлекать номер счета из вложения message/rfc822 с Content-Disposition: attachment (Axigen undeliverable.eml, 071-19495)', () => {
+      const axigenBounceWithAttachment = [
+        'To: oppetasu@narva.ee',
+        'From: MAILER-DAEMON@narva.ee',
+        'Subject: Permanent failure notice',
+        'Date: Tue, 1 Dec 2026 11:00:56 +0200',
+        'Content-Type: multipart/report; report-type=delivery-status; boundary="===axigen=test=axigen==="',
+        '',
+        '--===axigen=test=axigen===',
+        'Content-Type: text/plain',
+        'Content-Transfer-Encoding: quoted-printable',
+        'Content-Disposition: inline',
+        '',
+        'I am deeply sorry, but I was not able to deliver your mail to the following addresses:',
+        'olegzhelnov78@gmail.com : 5.1.1 The email account that you tried to reach does not exist.',
+        'This is a permanent delivery failure.',
+        '--===axigen=test=axigen===',
+        'Content-Type: message/delivery-status',
+        'Content-Disposition: inline',
+        '',
+        'Final-Recipient: rfc822;olegzhelnov78@gmail.com',
+        'Action: failed',
+        'Status: 5.0.0 (5.1.1 The email account that you tried to reach does not exist.)',
+        '--===axigen=test=axigen===',
+        'Content-Type: message/rfc822;',
+        '\tname="undeliverable.eml"',
+        'Content-Transfer-Encoding: 7bit',
+        'Content-Disposition: attachment;',
+        '\tfilename="undeliverable.eml"',
+        '',
+        'From: =?UTF-8?Q?=C3=95ppetasu?= <oppetasu@narva.ee>',
+        'To: olegzhelnov78@gmail.com',
+        'Subject: Saadan dokument nr. 071-19495, 0710080323',
+        'Date: Tue, 01 Dec 2026 09:00:23 +0000',
+        '',
+        '--===axigen=test=axigen===--',
+      ].join('\r\n');
+
+      const parsed = readMailBackend.parseIncomingEmail(axigenBounceWithAttachment, { uid: 3638 });
+      expect(parsed).toEqual(
+        expect.objectContaining({
+          doc_type: 'ARV',
+          doc_number: '071-19495',
+          invoice_number: '071-19495',
+          reference_number: '0710080323',
+          recipient_email: 'olegzhelnov78@gmail.com',
+          status: 'Aadressi viga',
+          subject: 'Permanent failure notice',
+        })
+      );
+    });
   });
 });
 
