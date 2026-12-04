@@ -1342,6 +1342,176 @@ function isServiceEmailAddress(email) {
 }
 
 /**
+ * Очищает и валидирует потенциальный адрес получателя из структурированного поля
+ * (Final-Recipient, Original-Recipient, строка "<addr> : <reason>", To:/Saaja:/Recipient:).
+ * Сохраняет фактический адрес с опечатками в домене (пробел вместо точки,
+ * пропущенная точка, запятая вместо точки, обрезанный TLD, кириллица).
+ */
+function sanitizeRecipientCandidate(raw) {
+    if (!raw || typeof raw !== 'string') return null;
+
+    var val = raw.trim();
+    if (!val) return null;
+
+    // Убираем Markdown-ссылку вида [text](mailto:...) и HTML-ссылку <a ...>text</a>
+    val = val
+        .replace(/\[\s*([^\]\r\n]+?)\s*\]\(mailto:[^)]*\)/gi, '$1')
+        .replace(/<a\b[^>]*>(.*?)<\/a>/gi, '$1')
+        .trim();
+
+    // Если есть конструкция "Display Name <address>", берем содержимое <...>
+    var angleMatch = val.match(/<([^<>\r\n]*@[^<>\r\n]*)>/);
+    if (angleMatch) {
+        val = angleMatch[1].trim();
+    }
+
+    // Убираем только обрамляющие < >, кавычки, квадратные скобки и пробелы по краям
+    val = val.replace(/^[\s<>"'\[]+|[\s<>"'\]]+$/g, '');
+
+    // Убираем возможный RFC 822 комментарий в скобках в конце
+    val = val.replace(/\s*\([^)]*\)\s*$/, '').trim();
+
+    // Нормализуем множественные пробелы/табы внутри
+    val = val.replace(/[ \t]+/g, ' ').trim();
+
+    if (!val || val.indexOf('@') === -1) return null;
+    if (/[:<>\r\n]/.test(val)) return null;
+
+    var atParts = val.split('@');
+    if (atParts.length !== 2) return null;
+
+    var localPart = atParts[0].trim();
+    var domainPart = atParts[1].trim();
+
+    // Если перед адресом без угловых скобок было имя ("Name user@domain"), берем последний токен перед @
+    if (/\s/.test(localPart)) {
+        var localTokens = localPart.split(/\s+/);
+        localPart = localTokens[localTokens.length - 1] || '';
+    }
+
+    localPart = localPart.replace(/^[\s<>"'\[]+/, '');
+    domainPart = domainPart.replace(/[\s<>"'\]]+$/, '');
+
+    if (!localPart || !domainPart) return null;
+    if (/[<>:"'()[\];]/.test(localPart)) return null;
+
+    return localPart + '@' + domainPart;
+}
+
+/**
+ * Извлекает список кандидатов из значения заголовка (поддерживает запятую в домене "user@mail,ru"
+ * и несколько получателей через запятую, если после запятой есть еще один "@").
+ */
+function extractRecipientsFromHeaderValue(headerVal) {
+    if (!headerVal || typeof headerVal !== 'string') return [];
+    var cleaned = headerVal
+        .replace(/\[\s*([^\]\r\n]+?)\s*\]\(mailto:[^)]*\)/gi, '$1')
+        .replace(/<a\b[^>]*>(.*?)<\/a>/gi, '$1')
+        .trim();
+
+    if (!cleaned || cleaned.indexOf('@') === -1) return [];
+
+    var parts = cleaned.split(/,(?=\s*[^\r\n,]*@)/);
+    var results = [];
+    for (var i = 0; i < parts.length; i++) {
+        var cand = sanitizeRecipientCandidate(parts[i]);
+        if (cand) results.push(cand);
+    }
+    return results;
+}
+
+function extractRecipientFromFinalHeader(text) {
+    if (!text) return null;
+    var re = /(?:^|\r?\n)[ \t]*(?:Final-Recipient|Original-Recipient):[ \t]*[^;\r\n]+;[ \t]*([^\r\n]+)/gi;
+    var m;
+    while ((m = re.exec(text)) !== null) {
+        var candidates = extractRecipientsFromHeaderValue(m[1]);
+        for (var i = 0; i < candidates.length; i++) {
+            if (!isServiceEmailAddress(candidates[i])) {
+                return candidates[i];
+            }
+        }
+    }
+    return null;
+}
+
+function extractRecipientFromDaemonLine(text) {
+    if (!text) return null;
+    var normalized = text
+        .replace(/\[\s*<?\s*([^\]>]+?)\s*>?\s*\]\(mailto:[^)]*\)/gi, '$1')
+        .replace(/<a\b[^>]*>(.*?)<\/a>/gi, '$1');
+    var re = /(?:^|\r?\n)[ \t]*["'<[]?([^\s@<>:"'()[\],;]+@[^<>:"'()[\]\r\n]+?)[>"'\]]?[ \t]*:[ \t]*([^\r\n]+)/g;
+    var m;
+    while ((m = re.exec(normalized)) !== null) {
+        var cand = sanitizeRecipientCandidate(m[1]);
+        if (cand && !isServiceEmailAddress(cand)) {
+            return { email: cand, reason: m[2].trim() };
+        }
+    }
+    return null;
+}
+
+function extractRecipientFromDeliverBlock(text) {
+    if (!text) return null;
+    var markerRe = /(?:not\s+able\s+to\s+deliver\s+your\s+mail\s+to(?:\s+the\s+following\s+addresses?)?|failed\s+recipients?|failed\s+addresses?|deliver(?:y)?\s+to(?:\s+the\s+following\s+recipients?(?:\s+failed(?:\s+permanently)?)?)?)[ \t]*:?/gi;
+    var m;
+    while ((m = markerRe.exec(text)) !== null) {
+        var tail = text.slice(m.index + m[0].length, m.index + m[0].length + 400);
+        var lines = tail.split(/\r?\n/);
+        var nonEmptySeen = 0;
+        for (var li = 0; li < lines.length && nonEmptySeen < 4; li++) {
+            var line = lines[li].trim();
+            if (!line) continue;
+            nonEmptySeen++;
+            if (line.indexOf('@') === -1) continue;
+
+            // Если строка начинается с заголовка вида "From:" / "Reporting-MTA:", пропускаем
+            if (/^[a-zA-Z-]+\s*:/.test(line)) continue;
+
+            var segment = line;
+            var colonIdx = segment.indexOf(':');
+            var atIdx = segment.indexOf('@');
+            if (colonIdx !== -1 && colonIdx > atIdx) {
+                segment = segment.slice(0, colonIdx).trim();
+            }
+
+            // Если на той же строке после валидного домена идет проза ("Delivery to user@gmail.com failed")
+            if (li === 0) {
+                var validInlineMatch = segment.match(/^["'<[]?([^\s@<>:"'()[\],;]+@[^\s@<>:"'()[\],;]+\.[a-zA-Z]{2,})[>"'\]]?\s+\S+/);
+                if (validInlineMatch) {
+                    segment = validInlineMatch[1];
+                }
+            }
+
+            var candidates = extractRecipientsFromHeaderValue(segment);
+            for (var ci = 0; ci < candidates.length; ci++) {
+                if (!isServiceEmailAddress(candidates[ci])) {
+                    return candidates[ci];
+                }
+            }
+        }
+    }
+    return null;
+}
+
+function extractRecipientFromToHeaders(text) {
+    if (!text) return null;
+    var re = /(?:^|\r?\n)[ \t]*(?:To|Saaja|Recipient):[ \t]*(?:\r?\n[ \t]*)?([^\r\n]+)/gi;
+    var m;
+    while ((m = re.exec(text)) !== null) {
+        var rawVal = (m[1] || '').trim();
+        if (!rawVal || /^[a-zA-Z-]+\s*:/.test(rawVal)) continue;
+        var candidates = extractRecipientsFromHeaderValue(rawVal);
+        for (var i = 0; i < candidates.length; i++) {
+            if (!isServiceEmailAddress(candidates[i])) {
+                return candidates[i];
+            }
+        }
+    }
+    return null;
+}
+
+/**
  * Парсер входящего письма: извлекает регламентные поля и классифицирует ошибку
  */
 function parseIncomingEmail(rawEmail, meta) {
@@ -1402,34 +1572,25 @@ function parseIncomingEmail(rawEmail, meta) {
         var searchBody = decodedBody || '';
         var extracted = null;
 
-        // 3.1 Final-Recipient: rfc822;email
-        var finalRecMatch = searchBody.match(/Final-Recipient:\s*rfc822;\s*([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i);
-        if (finalRecMatch && !isServiceEmailAddress(finalRecMatch[1].trim())) {
-            extracted = finalRecMatch[1].trim();
-        }
+        // 3.1 Final-Recipient / Original-Recipient (включая адреса с опечатками в домене)
+        extracted = extractRecipientFromFinalHeader(searchBody);
 
-        // 3.2 Строка вида "email@domain.com : Reason"
+        // 3.2 Строка вида "email@domain : Reason" (включая домены с пробелом/запятой/кириллицей/без точки)
         if (!extracted) {
-            var daemonLineMatch = searchBody.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\s*:\s*[^\r\n]+/i);
-            if (daemonLineMatch && !isServiceEmailAddress(daemonLineMatch[1].trim())) {
-                extracted = daemonLineMatch[1].trim();
+            var daemonLine = extractRecipientFromDaemonLine(searchBody);
+            if (daemonLine && daemonLine.email) {
+                extracted = daemonLine.email;
             }
         }
 
         // 3.3 Блок "not able to deliver your mail to ..." / "failed recipient(s)" / "delivery to ..."
         if (!extracted) {
-            var deliverBlockMatch = searchBody.match(/(?:not\s+able\s+to\s+deliver\s+your\s+mail\s+to|failed\s+recipients?|failed\s+addresses?|deliver(?:y)?\s+to)\s*:?[\s\S]*?([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i);
-            if (deliverBlockMatch && !isServiceEmailAddress(deliverBlockMatch[1].trim())) {
-                extracted = deliverBlockMatch[1].trim();
-            }
+            extracted = extractRecipientFromDeliverBlock(searchBody);
         }
 
         // 3.4 To: / Saaja: / Recipient: во вложенном исходном письме (в decodedBody)
         if (!extracted) {
-            var toMatch = searchBody.match(/(?:^|\r?\n)\s*(?:To|Saaja|Recipient):\s*(?:[^\r\n<]*<)?([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i);
-            if (toMatch && !isServiceEmailAddress(toMatch[1].trim())) {
-                extracted = toMatch[1].trim();
-            }
+            extracted = extractRecipientFromToHeaders(searchBody);
         }
 
         // 3.5 Общий fallback по decodedBody (исключая служебные и narva.ee)
@@ -1439,6 +1600,18 @@ function parseIncomingEmail(rawEmail, meta) {
                 var cand = fallbackMatches[fi].trim();
                 if (!isServiceEmailAddress(cand) && !/@narva\.ee$/i.test(cand)) {
                     extracted = cand;
+                    break;
+                }
+            }
+        }
+
+        // 3.5b Расширенный fallback для невалидных email без пробелов (gmailcom, mail,ru, кириллица и т.п.)
+        if (!extracted) {
+            var looseMatches = searchBody.match(/[^\s@<>:"'()[\],;]+@[^\s@<>:"'()[\];]+/g) || [];
+            for (var lfi = 0; lfi < looseMatches.length; lfi++) {
+                var looseCand = sanitizeRecipientCandidate(looseMatches[lfi]);
+                if (looseCand && !isServiceEmailAddress(looseCand) && !/@narva\.ee$/i.test(looseCand)) {
+                    extracted = looseCand;
                     break;
                 }
             }

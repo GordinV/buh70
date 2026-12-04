@@ -1195,6 +1195,218 @@ Täname!`;
         })
       );
     });
+
+    describe('Извлечение невалидных recipient_email при опечатках в домене (071-19667 и др.)', () => {
+      it('должен извлекать "aleksandrakaasik@nooruse ee" и статус "Domeeni viga" для счета 071-19667 (multipart Axigen bounce) в readMail.js и tools.ts', () => {
+        const bounce07119667 = [
+          'To: oppetasu@narva.ee',
+          'From: MAILER-DAEMON@narva.ee',
+          'Subject: Permanent failure notice',
+          'Date: Thu, 3 Dec 2026 10:15:00 +0200',
+          'Content-Type: multipart/report; report-type=delivery-status; boundary="===axigen=07119667==="',
+          '',
+          '--===axigen=07119667===',
+          'Content-Type: text/plain',
+          'Content-Disposition: inline',
+          '',
+          'I am deeply sorry, but I was not able to deliver your mail to the following addresses:',
+          'aleksandrakaasik@nooruse ee : Domain lookup error',
+          'This is a permanent delivery failure. The delivery has been tried 20 times and will not be rescheduled again.',
+          '--===axigen=07119667===',
+          'Content-Type: message/delivery-status',
+          'Content-Disposition: inline',
+          '',
+          'Reporting-MTA: dns; mail.narva.ee',
+          'Final-Recipient: rfc822;aleksandrakaasik@nooruse ee',
+          'Action: failed',
+          'Status: 5.0.0 (Domain lookup error)',
+          '--===axigen=07119667===',
+          'Content-Type: message/rfc822; name="undeliverable.eml"',
+          'Content-Disposition: attachment; filename="undeliverable.eml"',
+          '',
+          'From: =?UTF-8?Q?=C3=95ppetasu?= <oppetasu@narva.ee>',
+          'To: aleksandrakaasik@nooruse ee',
+          'Subject: Saadan dokument nr. 071-19667, 0710080555',
+          'Date: Thu, 03 Dec 2026 08:00:00 +0000',
+          '',
+          '--===axigen=07119667===--',
+        ].join('\r\n');
+
+        const parsedBackend = readMailBackend.parseIncomingEmail(bounce07119667, { uid: 3701 });
+        expect(parsedBackend).toEqual(
+          expect.objectContaining({
+            doc_type: 'ARV',
+            doc_number: '071-19667',
+            invoice_number: '071-19667',
+            recipient_email: 'aleksandrakaasik@nooruse ee',
+            status: 'Domeeni viga',
+          })
+        );
+
+        const parsedTools = parseDeliveryFailureText(bounce07119667);
+        expect(parsedTools).not.toBeNull();
+        expect(parsedTools).toEqual(
+          expect.objectContaining({
+            doc_type: 'ARV',
+            doc_number: '071-19667',
+            invoice_number: '071-19667',
+            recipient_email: 'aleksandrakaasik@nooruse ee',
+            status: 'Domeeni viga',
+          })
+        );
+
+        const parsedToolsIncoming = parseIncomingEmail(bounce07119667);
+        expect(parsedToolsIncoming).toEqual(
+          expect.objectContaining({
+            doc_number: '071-19667',
+            recipient_email: 'aleksandrakaasik@nooruse ee',
+            status: 'Domeeni viga',
+          })
+        );
+      });
+
+      it('должен извлекать "aleksandrakaasik@nooruse ee" отдельно из Final-Recipient, строки "<addr> : Domain lookup error" и To: вложенного письма', () => {
+        const onlyFinalRecipient = [
+          'From: MAILER-DAEMON@narva.ee',
+          'To: oppetasu@narva.ee',
+          'Subject: Permanent failure notice',
+          '',
+          'Reporting-MTA: dns; mail.narva.ee',
+          'Final-Recipient: rfc822; aleksandrakaasik@nooruse ee',
+          'Diagnostic-Code: smtp; Domain lookup error',
+          'Subject: Saadan dokument nr. 071-19667',
+        ].join('\r\n');
+
+        const onlyDaemonLine = [
+          'From: MAILER-DAEMON@narva.ee',
+          'To: oppetasu@narva.ee',
+          'Subject: Permanent failure notice',
+          '',
+          'aleksandrakaasik@nooruse ee : Domain lookup error',
+          'Saadan dokument nr. 071-19667',
+        ].join('\r\n');
+
+        const onlyEmbeddedTo = [
+          'From: MAILER-DAEMON@narva.ee',
+          'To: oppetasu@narva.ee',
+          'Subject: Permanent failure notice',
+          '',
+          'Domain lookup error',
+          'From: Õppetasu <oppetasu@narva.ee>',
+          'To: "Aleksandra Kaasik" <aleksandrakaasik@nooruse ee>',
+          'Subject: Saadan dokument nr. 071-19667',
+        ].join('\r\n');
+
+        for (const sample of [onlyFinalRecipient, onlyDaemonLine, onlyEmbeddedTo]) {
+          const backendRes = readMailBackend.parseIncomingEmail(sample, { uid: 3702 });
+          expect(backendRes.recipient_email).toBe('aleksandrakaasik@nooruse ee');
+          expect(backendRes.status).toBe('Domeeni viga');
+          expect(backendRes.doc_number).toBe('071-19667');
+
+          const toolsRes = parseIncomingEmail(sample);
+          expect(toolsRes.recipient_email).toBe('aleksandrakaasik@nooruse ee');
+          expect(toolsRes.status).toBe('Domeeni viga');
+          expect(toolsRes.doc_number).toBe('071-19667');
+        }
+      });
+
+      it('должен извлекать невалидные домены: без точки (user@gmailcom), с запятой (user@mail,ru), обрезанный TLD (user@gmail.c / user@gmail.) и кириллицу (user@gmail.соm)', () => {
+        const malformedAddresses = [
+          'user@gmailcom',
+          'user@mail,ru',
+          'user@gmail.c',
+          'user@gmail.',
+          'user@gmail.соm',
+          'user@gmаil.com',
+        ];
+
+        for (const addr of malformedAddresses) {
+          const rawBounce = [
+            'From: MAILER-DAEMON@narva.ee',
+            'To: oppetasu@narva.ee',
+            'Subject: Permanent failure notice',
+            '',
+            'I am deeply sorry, but I was not able to deliver your mail to the following addresses:',
+            `${addr} : Domain lookup error`,
+            '',
+            'From: Õppetasu <oppetasu@narva.ee>',
+            `To: ${addr}`,
+            'Subject: Saadan dokument nr. 071-19667',
+          ].join('\r\n');
+
+          const backendRes = readMailBackend.parseIncomingEmail(rawBounce, { uid: 3703 });
+          expect(backendRes.recipient_email).toBe(addr);
+          expect(backendRes.status).toBe('Domeeni viga');
+
+          const toolsRes = parseDeliveryFailureText(rawBounce);
+          expect(toolsRes).not.toBeNull();
+          expect(toolsRes!.recipient_email).toBe(addr);
+          expect(toolsRes!.status).toBe('Domeeni viga');
+        }
+      });
+
+      it('не должен ломать фильтрацию служебных адресов и корректный парсинг "Name <email@domain.com>"', () => {
+        const bounceWithServiceFirst = [
+          'From: MAILER-DAEMON@narva.ee',
+          'To: oppetasu@narva.ee',
+          'Subject: Permanent failure notice',
+          '',
+          'Original-Recipient: rfc822;postmaster@narva.ee',
+          'Final-Recipient: rfc822;oppetasu@narva.ee',
+          'To: oppetasu@narva.ee',
+          'To: "Ivan Petrov" <ivan.petrov@example.ee>',
+          'Domain lookup error',
+          'Subject: Saadan dokument nr. 071-19668',
+        ].join('\r\n');
+
+        const backendRes = readMailBackend.parseIncomingEmail(bounceWithServiceFirst, { uid: 3704 });
+        expect(backendRes.recipient_email).toBe('ivan.petrov@example.ee');
+        expect(backendRes.status).toBe('Domeeni viga');
+
+        const toolsRes = parseDeliveryFailureText(bounceWithServiceFirst);
+        expect(toolsRes).not.toBeNull();
+        expect(toolsRes!.recipient_email).toBe('ivan.petrov@example.ee');
+        expect(toolsRes!.status).toBe('Domeeni viga');
+      });
+
+      it('должен корректно отображать невалидный recipient_email в уведомлении бухгалтеру (text и html)', async () => {
+        const mockTransporter = {
+          sendMail: jest.fn().mockResolvedValue({ messageId: 'msg-malformed-071' }),
+        } as any;
+
+        const res = await readMailBackend.notifyAccountantsAboutFailedInvoices(
+          [
+            {
+              doc_type: 'ARV',
+              doc_number: '071-19667',
+              doc_id: 9919667,
+              recipient_email: 'aleksandrakaasik@nooruse ee',
+              status: 'success',
+              email: 'accountant@narva.ee',
+              subject: 'Permanent failure notice',
+            },
+          ],
+          [
+            {
+              doc_type: 'ARV',
+              doc_number: '071-19667',
+              recipient_email: 'aleksandrakaasik@nooruse ee',
+              status: 'Domeeni viga',
+              reason: 'Domeeni viga / Domain lookup error',
+              subject: 'Permanent failure notice',
+            },
+          ],
+          8566099,
+          mockTransporter
+        );
+
+        expect(res.groupedCount).toBe(1);
+        expect(mockTransporter.sendMail).toHaveBeenCalledTimes(1);
+        const sent = mockTransporter.sendMail.mock.calls[0][0];
+        expect(sent.text).toContain('aleksandrakaasik@nooruse ee');
+        expect(sent.html).toContain('aleksandrakaasik@nooruse ee');
+      });
+    });
   });
 });
 

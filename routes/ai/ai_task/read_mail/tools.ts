@@ -355,7 +355,7 @@ export function decodeEmailBody(raw: string): string {
       const isBase64 = /content-transfer-encoding:\s*base64/i.test(headerSection);
       const isQP = /content-transfer-encoding:\s*quoted-printable/i.test(headerSection);
       const isHtml = /content-type:\s*text\/html/i.test(headerSection);
-      const isText = /content-type:\s*(?:text\/plain|message\/delivery-status)/i.test(headerSection);
+      const isText = /content-type:\s*(?:text\/plain|message\/delivery-status|message\/rfc822|text\/rfc822-headers|message\/rfc822-headers)/i.test(headerSection);
 
       let decoded = bodyPart;
       if (isBase64) {
@@ -525,6 +525,169 @@ export function categorizeMailError(text: string, reason?: string | null): MailD
 }
 
 /**
+ * Проверка служебного адреса (MAILER-DAEMON, postmaster, noreply, oppetasu@narva.ee)
+ */
+export function isServiceEmailAddress(email?: string | null): boolean {
+  if (!email) return true;
+  return /^(?:mailer-daemon|postmaster|noreply|no-reply)@/i.test(email) || /^oppetasu@narva\.ee$/i.test(email);
+}
+
+/**
+ * Очищает и валидирует потенциальный адрес получателя из структурированного поля
+ * (Final-Recipient, Original-Recipient, строка "<addr> : <reason>", To:/Saaja:/Recipient:).
+ * Сохраняет фактический адрес с опечатками в домене (пробел вместо точки,
+ * пропущенная точка, запятая вместо точки, обрезанный TLD, кириллица).
+ */
+export function sanitizeRecipientCandidate(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+
+  let val = raw.trim();
+  if (!val) return null;
+
+  val = val
+    .replace(/\[\s*([^\]\r\n]+?)\s*\]\(mailto:[^)]*\)/gi, '$1')
+    .replace(/<a\b[^>]*>(.*?)<\/a>/gi, '$1')
+    .trim();
+
+  const angleMatch = val.match(/<([^<>\r\n]*@[^<>\r\n]*)>/);
+  if (angleMatch) {
+    val = angleMatch[1].trim();
+  }
+
+  val = val.replace(/^[\s<>"'\[]+|[\s<>"'\]]+$/g, '');
+  val = val.replace(/\s*\([^)]*\)\s*$/, '').trim();
+  val = val.replace(/[ \t]+/g, ' ').trim();
+
+  if (!val || !val.includes('@')) return null;
+  if (/[:<>\r\n]/.test(val)) return null;
+
+  const atParts = val.split('@');
+  if (atParts.length !== 2) return null;
+
+  let localPart = atParts[0].trim();
+  let domainPart = atParts[1].trim();
+
+  if (/\s/.test(localPart)) {
+    const localTokens = localPart.split(/\s+/);
+    localPart = localTokens[localTokens.length - 1] || '';
+  }
+
+  localPart = localPart.replace(/^[\s<>"'\[]+/, '');
+  domainPart = domainPart.replace(/[\s<>"'\]]+$/, '');
+
+  if (!localPart || !domainPart) return null;
+  if (/[<>:"'()[\];]/.test(localPart)) return null;
+
+  return `${localPart}@${domainPart}`;
+}
+
+function extractRecipientsFromHeaderValue(headerVal?: string | null): string[] {
+  if (!headerVal || typeof headerVal !== 'string') return [];
+  const cleaned = headerVal
+    .replace(/\[\s*([^\]\r\n]+?)\s*\]\(mailto:[^)]*\)/gi, '$1')
+    .replace(/<a\b[^>]*>(.*?)<\/a>/gi, '$1')
+    .trim();
+
+  if (!cleaned || !cleaned.includes('@')) return [];
+
+  const parts = cleaned.split(/,(?=\s*[^\r\n,]*@)/);
+  const results: string[] = [];
+  for (const part of parts) {
+    const cand = sanitizeRecipientCandidate(part);
+    if (cand) results.push(cand);
+  }
+  return results;
+}
+
+function extractRecipientFromDaemonLine(text: string): { email: string; reason: string } | null {
+  if (!text) return null;
+  const normalized = text
+    .replace(/\[\s*<?\s*([^\]>]+?)\s*>?\s*\]\(mailto:[^)]*\)/gi, '$1')
+    .replace(/<a\b[^>]*>(.*?)<\/a>/gi, '$1');
+  const re = /(?:^|\r?\n)[ \t]*["'<[]?([^\s@<>:"'()[\],;]+@[^<>:"'()[\]\r\n]+?)[>"'\]]?[ \t]*:[ \t]*([^\r\n]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(normalized)) !== null) {
+    const cand = sanitizeRecipientCandidate(m[1]);
+    if (cand && !isServiceEmailAddress(cand)) {
+      return { email: cand, reason: m[2].trim() };
+    }
+  }
+  return null;
+}
+
+function extractRecipientFromFinalHeader(text: string): string | null {
+  if (!text) return null;
+  const re = /(?:^|\r?\n)[ \t]*(?:Final-Recipient|Original-Recipient):[ \t]*[^;\r\n]+;[ \t]*([^\r\n]+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    for (const cand of extractRecipientsFromHeaderValue(m[1])) {
+      if (!isServiceEmailAddress(cand)) {
+        return cand;
+      }
+    }
+  }
+  return null;
+}
+
+function extractRecipientFromDeliverBlock(text: string): string | null {
+  if (!text) return null;
+  const markerRe =
+    /(?:not\s+able\s+to\s+deliver\s+your\s+mail\s+to(?:\s+the\s+following\s+addresses?)?|failed\s+recipients?|failed\s+addresses?|deliver(?:y)?\s+to(?:\s+the\s+following\s+recipients?(?:\s+failed(?:\s+permanently)?)?)?)[ \t]*:?/gi;
+  let m: RegExpExecArray | null;
+  while ((m = markerRe.exec(text)) !== null) {
+    const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 400);
+    const lines = tail.split(/\r?\n/);
+    let nonEmptySeen = 0;
+    for (let li = 0; li < lines.length && nonEmptySeen < 4; li++) {
+      const line = lines[li].trim();
+      if (!line) continue;
+      nonEmptySeen++;
+      if (!line.includes('@')) continue;
+      if (/^[a-zA-Z-]+\s*:/.test(line)) continue;
+
+      let segment = line;
+      const colonIdx = segment.indexOf(':');
+      const atIdx = segment.indexOf('@');
+      if (colonIdx !== -1 && colonIdx > atIdx) {
+        segment = segment.slice(0, colonIdx).trim();
+      }
+
+      if (li === 0) {
+        const validInlineMatch = segment.match(
+          /^["'<[]?([^\s@<>:"'()[\],;]+@[^\s@<>:"'()[\],;]+\.[a-zA-Z]{2,})[>"'\]]?\s+\S+/
+        );
+        if (validInlineMatch) {
+          segment = validInlineMatch[1];
+        }
+      }
+
+      for (const cand of extractRecipientsFromHeaderValue(segment)) {
+        if (!isServiceEmailAddress(cand)) {
+          return cand;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function extractRecipientFromToHeaders(text: string, excludeInternalForwarders: boolean = false): string | null {
+  if (!text) return null;
+  const re = /(?:^|\r?\n)[ \t]*(?:Saaja|To|Recipient):[ \t]*(?:\r?\n[ \t]*)?([^\r\n]+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const rawVal = (m[1] || '').trim();
+    if (!rawVal || /^[a-zA-Z-]+\s*:/.test(rawVal)) continue;
+    for (const cand of extractRecipientsFromHeaderValue(rawVal)) {
+      if (isServiceEmailAddress(cand)) continue;
+      if (excludeInternalForwarders && /andrei\.vargunin/i.test(cand)) continue;
+      return cand;
+    }
+  }
+  return null;
+}
+
+/**
  * Детерминированный парсер уведомлений о сбоях доставки (Bounce / MAILER-DAEMON / DSN)
  * Анализирует пересланные цепочки писем и извлекает:
  * 1. статус (status: "Aadressi viga" | "Domeeni viga" | "Postkast täis" | "Muud vead")
@@ -562,54 +725,30 @@ export function parseDeliveryFailureText(rawText: string): MailDeliveryError | n
     return null;
   }
 
-  // 2. Извлечение адреса получателя (recipient_email)
+  // 2. Извлечение адреса получателя (recipient_email), включая адреса с опечатками в домене
   let recipientEmail: string | null = null;
   let reason: string | null = null;
 
-  // Шаблон 1: Строка вида "email@domain.com : Reason text" (стандарт MAILER-DAEMON / Postfix)
-  const daemonLineMatch = text.match(
-    /([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\s*:\s*([^\r\n]+)/i
-  );
-
-  if (daemonLineMatch) {
-    const candidate = daemonLineMatch[1].trim();
-    if (!/mailer-daemon|postmaster|oppetasu/i.test(candidate)) {
-      recipientEmail = candidate;
-      reason = daemonLineMatch[2].trim();
-    }
+  // Шаблон 1: Строка вида "email@domain : Reason text" (стандарт MAILER-DAEMON / Postfix / Axigen)
+  const daemonLine = extractRecipientFromDaemonLine(text);
+  if (daemonLine) {
+    recipientEmail = daemonLine.email;
+    reason = daemonLine.reason;
   }
 
-  // Шаблон 2: Final-Recipient: rfc822;email@domain.com
+  // Шаблон 2: Final-Recipient / Original-Recipient: rfc822;email@domain
   if (!recipientEmail) {
-    const finalRecMatch = text.match(
-      /Final-Recipient:\s*rfc822;([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i
-    );
-    if (finalRecMatch) {
-      recipientEmail = finalRecMatch[1].trim();
-    }
+    recipientEmail = extractRecipientFromFinalHeader(text);
   }
 
   // Шаблон 3: В блоке "I was not able to deliver your mail to the following addresses:"
   if (!recipientEmail) {
-    const deliverBlockMatch = text.match(
-      /(?:not\s+able\s+to\s+deliver\s+your\s+mail\s+to|failed\s+recipients?|failed\s+addresses?):[\s\S]*?([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i
-    );
-    if (deliverBlockMatch) {
-      recipientEmail = deliverBlockMatch[1].trim();
-    }
+    recipientEmail = extractRecipientFromDeliverBlock(text);
   }
 
-  // Шаблон 4: Получатель оригинального письма счета (Saaja: email)
+  // Шаблон 4: Получатель оригинального письма счета (Saaja / To / Recipient)
   if (!recipientEmail) {
-    const saajaMatch = text.match(
-      /(?:Saaja|To|Recipient):\s*(?:[^\r\n<]*<)?([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i
-    );
-    if (saajaMatch) {
-      const candidate = saajaMatch[1].trim();
-      if (!/oppetasu@narva\.ee|andrei\.vargunin|mailer-daemon/i.test(candidate)) {
-        recipientEmail = candidate;
-      }
-    }
+    recipientEmail = extractRecipientFromToHeaders(text, true);
   }
 
   if (!recipientEmail) {
@@ -800,12 +939,10 @@ export function parseIncomingEmail(
 
   // Получатель счета: для ответа клиента получателем является адрес клиента (fromAddress)
   let recipientEmail: string | null = fromAddress || null;
-  if (!recipientEmail || /oppetasu@narva\.ee/i.test(recipientEmail)) {
-    const saajaMatch = cleanBody.match(
-      /(?:Saaja|To|Recipient):\s*(?:[^\r\n<]*<)?([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i
-    );
-    if (saajaMatch && !/oppetasu@narva\.ee/i.test(saajaMatch[1])) {
-      recipientEmail = saajaMatch[1].trim();
+  if (!recipientEmail || isServiceEmailAddress(recipientEmail)) {
+    const headerRecipient = extractRecipientFromToHeaders(cleanBody, false);
+    if (headerRecipient) {
+      recipientEmail = headerRecipient;
     }
   }
 
@@ -1166,6 +1303,16 @@ export async function tuhistaArveSaatmiseStaatus(
   return null;
 }
 
+function escapeHtml(str: string): string {
+  if (!str) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 /**
  * Отправка отчета об ошибках со статусом "Muud vead" на vladislav.gordin@gmail.com и andrei.vargunin@narva.ee
  */
@@ -1192,9 +1339,9 @@ export async function sendOtherErrorsAlertEmail(
 
     rowsText += `- Arve nr: ${docNum} | Saaja: ${recip} | Põhjus: ${rsn}\n`;
     rowsHtml += `<tr>
-      <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">${docNum}</td>
-      <td style="padding: 8px; border: 1px solid #ddd;">${recip}</td>
-      <td style="padding: 8px; border: 1px solid #ddd; color: #d32f2f;">${rsn}</td>
+      <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">${escapeHtml(docNum)}</td>
+      <td style="padding: 8px; border: 1px solid #ddd;">${escapeHtml(recip)}</td>
+      <td style="padding: 8px; border: 1px solid #ddd; color: #d32f2f;">${escapeHtml(rsn)}</td>
     </tr>`;
   }
 
