@@ -148,6 +148,8 @@ BEGIN
                                   and (l.properties::jsonb ->> 'allikas') in (v_palk_oper.allikas, '', null::text)
                                   and (l.properties::jsonb ->> 'tegev') in (v_palk_oper.tegev, '', null::text)
                                   and (l.properties::jsonb ->> 'konto') like '506%'
+                                  -- без удаленных
+                                  AND pk.status < 3
                                 order by pk.status desc
                                 limit 1
                             );

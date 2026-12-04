@@ -23,7 +23,7 @@ DECLARE
     l_kas_ettemaks     boolean;
     l_ettemaksu_period date;
     l_kohustuse_kpv    date;
-    l_puudumise_id     integer;
+    l_puudumise_id     integer = params ->> 'puudumise_id';
 
 BEGIN
     SELECT
@@ -111,7 +111,9 @@ BEGIN
             l_ettemaksu_period = v_palk_oper.ettemaksu_periood;
             l_leping_id = v_palk_oper.lepingid;
             l_kohustuse_kpv = v_palk_oper.kohustuse_kpv;
-            l_puudumise_id = v_palk_oper.puudumise_id;
+            if l_puudumise_id is null then
+                l_puudumise_id = v_palk_oper.puudumise_id;
+            end if;
 
             -- ищем ранее сделанный расчет TKM, по ид операции м удаляем его
             perform palk.sp_delete_palk_oper(user_id, po.parentid)
@@ -149,7 +151,8 @@ BEGIN
                                   and (l.properties::jsonb ->> 'allikas') in (v_palk_oper.allikas, '', null::text)
                                   and (l.properties::jsonb ->> 'tegev') in (v_palk_oper.tegev, '', null::text)
                                   and (l.properties::jsonb ->> 'konto') like '506%'
-                                order by pk.status desc
+                                  AND pk.status < 3
+                                order by pk.status ASC
                                 limit 1
                             );
             if l_palk_lib_id is null then
@@ -164,7 +167,7 @@ BEGIN
                                       and (l.properties::jsonb ->> 'liik')::integer = 7
                                       and (l.properties::jsonb ->> 'asutusest')::integer = 1
                                       and (l.properties::jsonb ->> 'konto') like '506%'
-                                    order by pk.status desc
+                                    order by pk.status asc
                                     limit 1
                                 );
 

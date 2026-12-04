@@ -14,8 +14,8 @@ DECLARE
     l_dokprop_id              INTEGER        = params ->> 'dokprop_id'; -- индентификатор профиля для контировки eba kohuslik
     is_delete_prev_oper       BOOLEAN        = FALSE; -- params -> 'kas_kustuta'; -- предварительное удаление прежнего расчета
     l_algorithm               text           = params ->> 'algorithm';
-    l_avg_paeva_summa         numeric(12, 2) = params ->> 'avg_paeva_summa';
-    l_arv_paevad_perioodis    integer        = params ->> 'arv_paevad_perioodis';
+    l_avg_paeva_summa         numeric(12, 6) = params ->> 'avg_paeva_summa';
+    l_arv_paevad_perioodis    numeric        = params ->> 'arv_paevad_perioodis';
     l_selg                    text           = params ->> 'selg';
     l_params_kpv1             date           = params ->> 'kpv1';
     l_params_kpv2             date           = params ->> 'kpv2';
@@ -26,6 +26,7 @@ DECLARE
     l_artikkel                text           = params ->> 'artikkel';
     l_tegev                   text           = params ->> 'tegev';
     l_konto                   text           = params ->> 'konto';
+    l_pohi_leping_id          INTEGER        = params ->> 'pohi_leping_id'; -- ид основного договора
     l_params                  JSON;
     l_save_params             JSON;
     l_function                TEXT;
@@ -68,6 +69,8 @@ DECLARE
     HAIGUSE_PAEVAD            INTEGER        = 8; -- длительность больничного предел
     l_ettemaksu_period        date; -- будет храниться вычисляемое значение периода
     l_salvestatud_summa_kokku numeric        = 0; -- будем сохранять сумму итого , которая была сохранена для контроля.
+    l_full_arvestuse_data     jsonb          = '[]'; -- соберем сюда весь расчет
+    l_60_koodid               text[]         = '{IP}'; -- принудительно меняем источник на 60, если задействован это отсутсвие
 BEGIN
     SELECT
         kasutaja,
@@ -91,6 +94,7 @@ BEGIN
         RETURN;
     END IF;
 
+
     if l_params_kpv1 is null then
         -- считаем дни для среднего
         select
@@ -107,19 +111,21 @@ BEGIN
     select
         p.kpv2,
         p.kpv1,
-        (p.properties ->> 'avg_paeva_summa')::numeric                       as avg_paeva_summa,
-        coalesce((p.properties ->> 'arvestatud_paevad')::integer, p.paevad) as arvestatud_paevad,
-        coalesce((p.properties ->> 'palk_oper_id')::integer, 0)::integer    as palk_oper_id,
+        (p.properties ->> 'avg_paeva_summa')::numeric                                as avg_paeva_summa,
+        coalesce((p.properties ->> 'arvestatud_paevad')::numeric, p.paevad)::numeric as arvestatud_paevad,
+        coalesce((p.properties ->> 'palk_oper_id')::integer, 0)::integer             as palk_oper_id,
         p.puudumiste_liik,
         p.tyyp,
         p.id,
         pt.vs_kooded,
         p.lepingid,
-        t.parentid                                                          as isik_id,
-        a.tp                                                                as tp,
-        l_params_kpv1                                                       as params_kpv1,
-        l_params_kpv2                                                       as params_kpv2,
-        (p.properties ->> 'vm_kpv')::date                                   as vm_kpv
+        t.parentid                                                                   as isik_id,
+        a.tp                                                                         as tp,
+        l_params_kpv1                                                                as params_kpv1,
+        l_params_kpv2                                                                as params_kpv2,
+        (p.properties ->> 'vm_kpv')::date                                            as vm_kpv,
+        pt.vs_kooded @> array ['IP']                                                 as kas_ip,
+        pt.vs_kooded @> l_60_koodid                                                  as kas_allikas_60
     into v_puudumine
     from
         palk.puudumine                               p
@@ -128,6 +134,20 @@ BEGIN
             left outer join palk.com_puudumiste_tyyp pt on pt.liik = p.puudumiste_liik and pt.id = p.tyyp
     where
         p.id = l_puudumise_id;
+
+    -- проверка на наличие операции для этого отсутствия
+    if v_puudumine.palk_oper_id is not null and exists
+    (
+        select
+            id
+        from
+            palk.palk_oper
+        where
+            parentid = v_puudumine.palk_oper_id
+    ) then
+        raise exception 'kustuta varasemalt tehtud arvestus';
+    end if;
+
 
     IF v_puudumine.lepingid IS NULL
     THEN
@@ -164,11 +184,36 @@ BEGIN
 
     END IF;
 
-
     for v_kesk_palk in (
                            with
                                report as (
-                                             select *
+                                             select
+                                                 algorithm,
+                                                 selg,
+                                                 avg_paeva_summa,
+                                                 puhkuse_summa,
+                                                 arv_paevad_perioodis,
+                                                 leping_id,
+                                                 pohi_leping_id,
+                                                 konto,
+                                                 -- проставимисточник 60 для заданых отсутствий (IP) VB 04/12/2026
+                                                 case
+                                                     when v_puudumine.kas_allikas_60
+                                                         then
+                                                         '60'::varchar(20)
+                                                     else a.allikas end as allikas,
+                                                 tegev,
+                                                 artikkel,
+                                                 tunnus,
+                                                 projekt,
+                                                 isik_id,
+                                                 isik,
+                                                 amet,
+                                                 eri_arvestus,
+                                                 a.error_code,
+                                                 a.result,
+                                                 a.error_message,
+                                                 a.data
                                              from
                                                  palk.calc_avg_income_vacation(
                                                          user_id::INTEGER, jsonb_build_object(
@@ -176,6 +221,7 @@ BEGIN
                                                          'lopp_kpv', v_puudumine.params_kpv2,
                                                          'isik_id', v_puudumine.isik_id,
                                                          'puudumine_id', l_puudumise_id,
+                                                         'pohi_leping_id', l_pohi_leping_id,
                                                          'kokkulepe_summa', l_kokkuleppe_summa
                                                                            ):: JSON) a
                                              where
@@ -440,7 +486,7 @@ BEGIN
 
             -- рассчитаем запись отсутствия для данного договора
             select
-                coalesce((p.properties ->> 'arvestatud_paevad')::integer, p.paevad) as arvestatud_paevad
+                coalesce((p.properties ->> 'arvestatud_paevad')::numeric, p.paevad)::numeric as arvestatud_paevad
             into l_arv_paevad_perioodis
             from
                 palk.puudumine p
@@ -467,11 +513,14 @@ BEGIN
             l_kpv = l_kohustuse_alg_paev;
 
             if get_last_day(l_kohustuse_alg_paev) < get_last_day(l_alg_kpv_perioodis) then
+
                 -- дата наступления обязательства раньще
                 l_alg_kpv_perioodis = gomonth(l_alg_kpv_perioodis, (-1));
                 l_alg_kpv_perioodis = make_date(year(l_alg_kpv_perioodis), month(l_alg_kpv_perioodis), 1);
 
+
                 l_kas_ettemaks = true;
+
 
                 -- запомним дату реального отпуска (его части)
                 l_puhkuse_periodi_osa = l_kpv;
@@ -494,6 +543,13 @@ BEGIN
                     l_kpv = l_kohustuse_alg_paev;
                 end if;
             end if;
+            if v_puudumine.kas_ip then
+                -- Отпуск по инвалидности IP – если отпуск переходит из одного месяца в другой, то по периодам не разбиваем, а отражаем на 103560 в месяц выплат.
+                l_periods = 1;
+                l_kas_ettemaks = false;
+                l_kpv = l_kohustuse_alg_paev;
+                l_summa = v_kesk_palk.puhkuse_summa;
+            end if;
 
             FOR i IN 1..l_periods
                 LOOP
@@ -510,7 +566,6 @@ BEGIN
                             l_kas_ettemaks = true;
                         end if;
                     end if;
-
 
                     -- поправка на расчет в календарных днях
                     l_arv_paevad_perioodis =
@@ -529,7 +584,14 @@ BEGIN
                         l_alg_kpv_perioodis = make_date(year(l_lopp_kpv_perioodis), month(l_lopp_kpv_perioodis), 1);
                     end if;
 
+                    -- проверим , что нач. период высчитан корректно
+                    if i > 1 and month(l_alg_kpv_perioodis) <> month(l_lopp_kpv_perioodis) then
+                        l_alg_kpv_perioodis = make_date(year(l_lopp_kpv_perioodis), month(l_lopp_kpv_perioodis), 1);
+                    end if;
+
                     -- праздничные дни
+
+                    -- считаем праздники, если период раздроблен
                     l_pidu_paevad_perioodis = (
                                                   select
                                                       count(id)
@@ -537,14 +599,19 @@ BEGIN
                                                       cur_tahtpaevad t
                                                   where
                                                       make_date(t.aasta, t.kuu, t.paev) between
-                                                          l_alg_kpv_perioodis and l_lopp_kpv_perioodis
+                                                          (case
+                                                               when l_alg_kpv_perioodis < v_puudumine.kpv1
+                                                                   then v_puudumine.kpv1
+                                                               else l_alg_kpv_perioodis end) and l_lopp_kpv_perioodis
                                               );
 
-
-                    l_summa = l_avg_paeva_summa * (l_arv_paevad_perioodis - l_pidu_paevad_perioodis);
+                    -- для IP отпуск идет полной суммой
+                    if not v_puudumine.kas_ip then
+                        l_summa = l_avg_paeva_summa * (l_arv_paevad_perioodis - l_pidu_paevad_perioodis);
+                    end if;
 
                     -- можно выплачивать больничные позже, если надо (В.Б 09.02.2026)
-                    if  v_puudumine.puudumiste_liik = 'HAIGUS' and l_lopp_kpv_perioodis < l_kohustuse_alg_paev then
+                    if l_lopp_kpv_perioodis < l_kohustuse_alg_paev then
                         l_lopp_kpv_perioodis = l_kohustuse_alg_paev;
                     end if;
 
@@ -578,7 +645,7 @@ BEGIN
                     if v_kesk_palk.algorithm in ('Palk', 'Kokkuleppe summa', 'miinimunpalk') then
                         -- ищем подходящий период в расчете
 
-                        l_summa = v_kesk_palk.data::jsonb -> (i - 1) ->> 'summa';
+                        l_summa = v_kesk_palk.data::jsonb -> (i - 1) ->> 'perioodi_summa';
                         l_arv_paevad_perioodis = v_kesk_palk.data::jsonb -> (i - 1) ->> 'paevad';
                         l_alg_kpv_perioodis = v_kesk_palk.data::jsonb -> (i - 1) ->> 'period_start';
                         l_lopp_kpv_perioodis = get_last_day(l_alg_kpv_perioodis);
@@ -586,6 +653,8 @@ BEGIN
                         if l_lopp_kpv_perioodis > v_puudumine.kpv2 then
                             l_lopp_kpv_perioodis = v_puudumine.kpv2;
                         end if;
+                        raise notice 'v_kesk_palk.data %',v_kesk_palk.data;
+                        raise notice 'v_kesk_palk.algorithm %, i %, l_summa %',v_kesk_palk.algorithm, i, l_summa;
 
                     end if;
 
@@ -593,6 +662,11 @@ BEGIN
                         -- убираем расчеты и пишем заданные параметры
                         l_summa = v_kesk_palk.puhkuse_summa;
                         l_arv_paevad_perioodis = v_kesk_palk.arv_paevad_perioodis;
+                    end if;
+
+                    -- Koolitused, расчет в часах
+                    if v_kesk_palk.algorithm = 'Arveldus (Tunnid)' then
+                        l_summa = v_kesk_palk.puhkuse_summa;
                     end if;
 
                     -- Готовим параметры для расчета
@@ -603,6 +677,7 @@ BEGIN
                         (
                             SELECT
                                 case
+                                    when l_periods = 1 and l_kohustuse_kpv < l_lopp_kpv_perioodis then l_kohustuse_kpv
                                     when l_periods = 1 then l_lopp_kpv_perioodis
                                     else get_last_day(l_kpv) end AS kpv,
                                 v_user.rekvid                    AS rekvid,
@@ -714,14 +789,18 @@ BEGIN
                             end if;
 
                             -- если расчет был для отпускных, то дополнительно считаем налоги
-                            if v_puudumine.puudumiste_liik in ('PUHKUS') then
+                            if v_puudumine.puudumiste_liik in ('PUHKUS') or
+                                -- если расчет на на последний день
+                               day(l_kpv) <> day(get_last_day(make_date(year(l_kpv), month(l_kpv), 1)))
+                            then
 
                                 -- расчет соц. налога
                                 perform palk.gen_puhkuse_sm(user_id,
                                                             jsonb_build_object('leping_id', v_kesk_palk.leping_id,
                                                                                'kpv', l_kpv,
                                                                                'dokprop_id', l_dokprop_id,
-                                                                               'palk_oper_id', l_dok_id
+                                                                               'palk_oper_id', l_dok_id,
+                                                                               'puudumise_id', l_puudumise_id
                                                             )
                                         );
 
@@ -731,11 +810,9 @@ BEGIN
                                                                                 'kpv',
                                                                                 l_kpv, 'dokprop_id',
                                                                                 l_dokprop_id,
-                                                                                'palk_oper_id', l_dok_id
+                                                                                'palk_oper_id', l_dok_id,
+                                                                                'puudumise_id', l_puudumise_id
                                                              ));
-                            end if;
-
-                            if v_puudumine.puudumiste_liik in ('PUHKUS') or v_kesk_palk.eri_arvestus then
 
                                 -- расчет налогов
                                 select
@@ -779,8 +856,11 @@ BEGIN
                                                 null::date                                                           as maksekpv,
                                                 v_palk_oper.dokpropid                                                AS dokprop,
                                                 FALSE                                                                AS is_delete_prev_oper,
+                                                FALSE                                                                AS kas_kustuta,
                                                 false                                                                as kas_arvesta_minsots,
                                                 (v_puudumine.puudumiste_liik::text = 'PUHKUS')::boolean              as kas_puhkused,
+                                                l_puudumise_id                                                       as maksu_puudumine_id,
+                                                l_dok_id                                                             as maksu_palk_oper_id,
                                                 case when v_kesk_palk.eri_arvestus then l_puudumise_id else null end as puudumine_id,
                                                 case when v_kesk_palk.eri_arvestus then l_dok_id else null end       as palk_oper_id
                                         ) row;
@@ -792,6 +872,8 @@ BEGIN
                                 l_params_kpv1 = (params ->> 'kpv1')::date;
                                 l_params_kpv2 = (params ->> 'kpv2')::date;
                             end if;
+                            l_full_arvestuse_data =
+                                    l_full_arvestuse_data || coalesce(v_kesk_palk.data -> 'lisa', '[]'::jsonb);
 
                             -- сохраним ссылку на операцию
                             if l_pohi_dok_id is not null and not kas_arvestus_salvestatud /*and exists
@@ -822,6 +904,7 @@ BEGIN
                                                                            'kpv1', v_puudumine.params_kpv1::date,
                                                                            'kpv2', v_puudumine.params_kpv2::date,
                                                                            'vm_kpv', l_kohustuse_alg_paev,
+                                                                           'pohi_leping_id', v_kesk_palk.pohi_leping_id,
                                                                            'data', v_kesk_palk.data
                                                         );
 
@@ -861,6 +944,15 @@ BEGIN
     where
         id = l_puudumise_id;
 
+    -- обновим поле диза с общим расчетом по всем циклам расчета
+
+    if l_algorithm = 'Arveldus' then
+        update palk.puudumine
+        set
+            properties = jsonb_set(properties, '{data,lisa}', l_full_arvestuse_data::jsonb)
+        where
+            id = l_puudumise_id;
+    end if;
 
     select
         p.properties ->> 'palk_oper_id'
