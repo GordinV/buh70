@@ -33,6 +33,10 @@ exports.swed = async (req, res) => {
 
     // создать объект
     const earveDoc = new Doc('ARV', null, user.userId, user.asutusId, 'lapsed');
+
+    // увеличить время ожидания
+    res.setTimeout(400000);
+
     let doc_data = await earveDoc.executeTask('multiple_print_doc', [ids.join(','), user.userId]);
 
     let selectedDocs = doc_data.data;
@@ -107,6 +111,9 @@ exports.seb = async (req, res) => {
 
     // создать объект
     const earveDoc = new Doc('ARV', null, user.userId, user.asutusId, 'lapsed');
+
+    // увеличить время ожидания
+    res.setTimeout(400000);
     let doc_data = await earveDoc.executeTask('multiple_print_doc', [ids.join(','), user.userId]);
 
     let selectedDocs = doc_data.data;
