@@ -16,79 +16,107 @@ module.exports = {
             {id: "rekv_asutus", name: "Asutus", width: "10%"},
 
         ],
-        sqlString: `WITH arved AS (
-                        SELECT a.id,
-                           number :: TEXT,
-                           rekvid,
-                           to_char(kpv, 'DD.MM.YYYY') :: TEXT   AS kpv,
-                           summa,
-                           to_char(tahtaeg, 'DD.MM.YYYY')::TEXT AS tahtaeg,
-                           jaak,
-                           lisa,
-                           to_char(tasud, 'DD.MM.YYYY')::TEXT   AS tasud,
-                           tasudok,
-                           userid,
-                           asutus :: TEXT                       AS asutus,
-                           vanem_isikukood::TEXT,
-                           asutusid,
-                           journalid,
-                           markused,
-                           lausnr,
-                           docs_ids,
-                           a.arve::TEXT                         AS aa,
-                           a.viitenr ::TEXT                     AS viitenr,
-                           a.isikukood,
-                           a.nimi,
-                           a.tyyp,
-                           $2::INTEGER                          AS userId,
-                           TRUE                                 AS select,
-                           CASE
-                               WHEN kas_esitatud THEN 'JAH'
-                               ELSE 'EI' END::TEXT              AS esitatud,
-                           pank::TEXT,
-                           CASE
-                               WHEN (kas_email)::BOOLEAN
-                                   THEN 'email;'
-                               ELSE '' END ||
-                           CASE
-                               WHEN (kas_paberil)::BOOLEAN
-                                   THEN 'paber;'
-                               ELSE '' END ||
-                           CASE
-                               WHEN (kas_earved)::BOOLEAN AND
-                                    empty(pank)
-                                   THEN 'e-arve;'
-                               ELSE '' END ||
-                           CASE
-                               WHEN (kas_earved)::BOOLEAN AND
-                                    NOT empty(pank) AND
-                                    pank = 'SEB' THEN 'SEB;'
-                               ELSE '' END ||
-                           CASE
-                               WHEN (kas_earved)::BOOLEAN AND
-                                    NOT empty(pank) AND
-                                    pank = 'SWED' THEN 'SWED;'
-                               ELSE '' END ::TEXT               AS printimine,
-                               a.arv_id
-                    FROM lapsed.cur_laste_arved a
-                    WHERE a.rekvId in (SELECT rekv_id FROM get_asutuse_struktuur($1::INTEGER))
-                      AND (kas_earved)::BOOLEAN
-                      AND NOT empty(pank)
-                    ),
-                  yksused AS (
-                      SELECT array_to_string(public.get_unique_value_from_array(array_agg(a1.properties ->> 'yksus')),',') AS yksus,
-                             a1.parentid                                                        AS arv_id
-                      FROM docs.arv1 a1
-                      WHERE a1.parentid IN (SELECT arv_id FROM arved)
-                      GROUP BY a1.parentid
-                  )
-         SELECT a.*, 
-         y.yksus, 
-         r.nimetus as rekv_asutus 
-         FROM arved a
-            inner join ou.rekv r on r.id = a.rekvid
-            LEFT OUTER JOIN yksused y ON y.arv_id = a.arv_id
-         order by yksus`,     //  $1 всегда ид учреждения $2 - всегда ид пользователя
+        sqlString: `WITH
+                        struktuur AS (
+                                         SELECT
+                                             r.id      AS rekvid,
+                                             r.nimetus AS rekv_asutus
+                                         FROM
+                                             get_asutuse_struktuur($1::INTEGER) s
+                                                 INNER JOIN ou.rekv             r ON r.id = s.rekv_id
+                                     ),
+                        doc_type AS (
+                                         SELECT
+                                             id
+                                         FROM
+                                             libs.library
+                                         WHERE
+                                               library = 'DOK'
+                                           AND kood = 'ARV'
+                                     )
+                    SELECT
+                        $2                                                                                 as user_id,
+                        d.id,
+                        btrim(a.number)::TEXT                                                              AS number,
+                        a.rekvid,
+                        to_char(a.kpv, 'DD.MM.YYYY')::TEXT                                                 AS kpv,
+                        round(a.summa, 2)                                                                  AS summa,
+                        to_char(a.tahtaeg, 'DD.MM.YYYY')::TEXT                                             AS tahtaeg,
+                        round(a.jaak, 2)                                                                   AS jaak,
+                        a.lisa,
+                        to_char(a.tasud::DATE, 'DD.MM.YYYY')::TEXT                                         AS tasud,
+                        a.tasudok,
+                        a.userid,
+                        btrim(asutus.nimetus)::TEXT                                                        AS asutus,
+                        btrim(asutus.regkood)::TEXT                                                        AS vanem_isikukood,
+                        a.asutusid,
+                        a.journalid,
+                        a.muud                                                                             AS markused,
+                        jid.number                                                                         AS lausnr,
+                        d.docs_ids,
+                        (a.properties ->> 'aa')::TEXT                                                      AS aa,
+                        COALESCE(a.properties ->> 'viitenr', lapsed.get_viitenumber(d.rekvid, l.id))::TEXT AS viitenr,
+                        l.isikukood,
+                        l.nimi,
+                        COALESCE(a.properties ->> 'tyyp', '')::TEXT                                        AS tyyp,
+                        TRUE                                                                               AS select,
+                        CASE
+                            WHEN EXISTS
+                            (
+                                SELECT
+                                    1
+                                FROM
+                                    jsonb_array_elements(d.history) elem
+                                WHERE
+                                    elem ?| ARRAY ['print', 'email', 'earve']
+                            ) THEN 'JAH'
+                            ELSE 'EI'
+                            END::TEXT                                                                      AS esitatud,
+                        btrim(va.properties ->> 'pank')::TEXT                                              AS pank,
+                        (
+                            CASE WHEN va.kas_email THEN 'email;' ELSE '' END ||
+                            CASE WHEN va.kas_paberil THEN 'paber;' ELSE '' END ||
+                            CASE btrim(va.properties ->> 'pank')
+                                WHEN 'SEB' THEN 'SEB;'
+                                WHEN 'SWED' THEN 'SWED;'
+                                ELSE ''
+                                END
+                            )::TEXT                                                                        AS printimine,
+                        a.id                                                                               AS arv_id,
+                        y.yksus,
+                        st.rekv_asutus
+                    FROM
+                        struktuur                            st
+                            INNER JOIN docs.arv              a ON a.rekvid = st.rekvid
+                            INNER JOIN docs.doc              d ON d.id = a.parentid
+                            INNER JOIN doc_type              dt ON dt.id = d.doc_type_id
+                            INNER JOIN lapsed.liidestamine   ld ON ld.docid = d.id
+                            INNER JOIN lapsed.laps           l ON l.id = ld.parentid
+                            INNER JOIN lapsed.vanem_arveldus va
+                                       ON va.parentid = l.id
+                                           AND va.asutusid = a.asutusid
+                                           AND va.rekvid = a.rekvid
+                            INNER JOIN libs.asutus           asutus ON asutus.id = a.asutusid
+                            LEFT JOIN  docs.journal          j ON j.parentid = a.journalid
+                            LEFT JOIN  docs.journalid        jid ON jid.journalid = j.id
+                            LEFT JOIN  LATERAL (
+                                           SELECT
+                                               string_agg(DISTINCT a1.properties ->> 'yksus', ',') AS yksus
+                                           FROM
+                                               docs.arv1 a1
+                                           WHERE
+                                               a1.parentid = a.id
+                                           )                 y ON TRUE
+                    WHERE
+                          d.status <> 3
+                      AND COALESCE((va.properties ->> 'kas_earve')::BOOLEAN, FALSE) IS TRUE
+                      AND NULLIF(btrim(va.properties ->> 'pank'), '') IS NOT NULL
+                      AND NOT (
+                        (a.properties ->> 'ettemaksu_period') IS NOT NULL
+                            AND (a.properties ->> 'tyyp') IS NULL
+                        )
+                    ORDER BY
+                        y.yksus`,     //  $1 всегда ид учреждения $2 - всегда ид пользователя
         params: '',
         alias: 'curLasteArved',
     },
