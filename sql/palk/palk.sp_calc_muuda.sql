@@ -124,6 +124,13 @@ BEGIN
                                           not kas_puhkuse_arvestus
                                       union all
                                       select
+                                          unnest(pk.aasta_preemiad_kontod) as konto
+                                      from
+                                          palk.palk_kulu_kontod pk
+                                      where
+                                          not kas_puhkuse_arvestus
+                                      union all
+                                      select
                                           unnest(pk.vola_kontod) as konto
                                       from
                                           palk.palk_kulu_kontod pk

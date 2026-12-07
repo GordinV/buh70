@@ -328,6 +328,13 @@ BEGIN
                                   not kas_puhkuse_arvestus
                               union all
                               select
+                                  unnest(pk.aasta_preemiad_kontod) as konto
+                              from
+                                  palk.palk_kulu_kontod pk
+                              where
+                                  not kas_puhkuse_arvestus
+                              union all
+                              select
                                   unnest(pk.vola_kontod) as konto
                               from
                                   palk.palk_kulu_kontod pk
@@ -381,6 +388,12 @@ BEGIN
                             INNER JOIN palk.palk_oper p ON p.parentid = d.id
                             INNER JOIN libs.library   lib ON p.libid = lib.id AND lib.library = 'PALK'
                             INNER JOIN palk.tooleping t ON p.lepingid = t.id
+                    where
+                          p.kpv = l_kpv
+                      AND p.rekvid = v_tooleping.rekvId
+                      AND p.lepingId = l_lepingid
+
+
                 )                           po
                     INNER JOIN libs.library l ON l.id = po.libid
             WHERE
@@ -403,10 +416,11 @@ BEGIN
                                            jsonb_array_elements(eri.alus_oper_ids)::integer
                                        from
                                            eri_po_ids eri
-                                       where eri.alus_oper_ids is not null
+                                       where
+                                           eri.alus_oper_ids is not null
                                    )
-            -- если задано ид операции
-            and (po.doc_id = l_puhk_oper_id or l_puhk_oper_id is null);
+                  -- если задано ид операции
+              and (po.doc_id = l_puhk_oper_id or l_puhk_oper_id is null);
 
 
             selg = 'Enne arvestatud SM ' || summa::TEXT || ', alus ' || l_alus_summa::TEXT;
