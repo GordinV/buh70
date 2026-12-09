@@ -39,6 +39,7 @@ DECLARE
     v_asendus_taabel       RECORD;
     l_asendus_user_id      INTEGER;
     l_vn                   text ; -- lapse VN
+    l_journal_kokku        numeric        = 0;
 BEGIN
 
     -- select dok data
@@ -50,7 +51,8 @@ BEGIN
         coalesce((a.properties ->> 'ettemaksu_period')::INTEGER, 0)               AS kas_tulu_arve,
         l.parentid                                                                AS laps_id,
         (a.properties ->> 'asendus_id')::INTEGER                                  AS asendus_id,
-        coalesce((a.properties ->> 'umardamine')::numeric, 0)::numeric            as umardamine
+        coalesce((a.properties ->> 'umardamine')::numeric, 0)::numeric            as umardamine,
+        a.properties ->> 'lisa_selg'                                              as lisa_selg
     INTO v_arv
     FROM
         docs.arv                                a
@@ -283,6 +285,11 @@ BEGIN
 
 
         END IF;
+
+        -- если задан доп. веlgitus, прописываем его к проводке
+        if v_arv.lisa_selg is not null and v_arv.lisa_selg <> '' then
+            lcSelg = v_arv.lisa_selg || ' ' || lcSelg;
+        end if;
 
         -- majandusamet
         -- подмена символов 16.01.2023 В. Бешекерскас
@@ -542,6 +549,8 @@ BEGIN
                     END IF;
 
                     l_row_count = l_row_count + 1;
+                    -- вычислям итоговую сумму проводки
+                    l_journal_kokku = l_journal_kokku + v_arv1.summa;
 
                 END LOOP;
         ELSE
@@ -635,6 +644,8 @@ BEGIN
                         END IF;
 
                         l_json_details = coalesce(l_json_details, '[]'::JSONB) || to_jsonb(v_journal);
+                        -- вычислям итоговую сумму проводки
+                        l_journal_kokku = l_journal_kokku + v_arv1.summa;
 
                         -- Доп. проводка для род.платы, если услуга была оказана в другом учреждении
                         IF v_arv1.properties ->> 'asendus_id' IS NOT NULL AND exists
@@ -696,8 +707,10 @@ BEGIN
                             INTO v_journal;
 
                             l_json_details = coalesce(l_json_details, '[]'::JSONB) || to_jsonb(v_journal);
-                            -- запомним эту часть проводки
+                            -- вычислям итоговую сумму проводки
+                            l_journal_kokku = l_journal_kokku + v_journal.summa;
 
+                            -- запомним эту часть проводки
 
                             l_json_asendus_header = l_json;
                             v_journal.tunnus = v_asendus_taabel.tunnus;
@@ -752,7 +765,8 @@ BEGIN
                             INTO v_journal;
 
                             l_json_details = coalesce(l_json_details, '{}'::JSONB) || to_jsonb(v_journal);
-
+                            -- вычислям итоговую сумму проводки
+                            l_journal_kokku = l_journal_kokku + v_journal.summa;
 
                         END IF;
 
@@ -789,6 +803,9 @@ BEGIN
                         INTO v_journal;
 
                         l_json_details = coalesce(l_json_details, '{}'::JSONB) || to_jsonb(v_journal);
+                        -- вычислям итоговую сумму проводки
+                        l_journal_kokku = l_journal_kokku + v_journal.summa;
+
 
                         IF v_arv1.kbm <> 0
                         THEN
@@ -818,6 +835,9 @@ BEGIN
                             INTO v_journal;
 
                             l_json_details = coalesce(l_json_details, '{}'::JSONB) || to_jsonb(v_journal);
+                            -- вычислям итоговую сумму проводки
+                            l_journal_kokku = l_journal_kokku + v_journal.summa;
+
 
                         END IF;
                     END IF;
@@ -827,19 +847,25 @@ BEGIN
         END IF;
 
         -- округление (с 2025)
-        if v_arv.kpv >= '2025-01-01'::date and coalesce((
-                                                            select
-                                                                c.properties ->> 'round_arve' as round_arve
-                                                            from
-                                                                ou.config c
-                                                            where
-                                                                c.rekvid = v_arv.rekvid
-                                                            limit 1
-                                                        )::integer, 0)::integer > 0 and v_arv.umardamine <> 0 then
+        if v_arv.kpv >= '2025-01-01'::date and (coalesce((
+                                                             select
+                                                                 c.properties ->> 'round_arve' as round_arve
+                                                             from
+                                                                 ou.config c
+                                                             where
+                                                                 c.rekvid = v_arv.rekvid
+                                                             limit 1
+                                                         )::integer, 0)::integer > 0 and v_arv.umardamine <> 0)
+            or l_journal_kokku <> v_arv.summa
+        then
             -- формируем строку на сумму округления
             SELECT
                 0                                                                  AS id,
-                v_arv.umardamine                                                   AS summa,
+                case
+                    when v_arv.umardamine <> 0 then v_arv.umardamine
+                    when l_journal_kokku <> v_arv.summa then v_arv.summa - l_journal_kokku
+                    else 0
+                    end                                                            AS summa,
                 coalesce(v_arv1.valuuta, 'EUR')                                    AS valuuta,
                 coalesce(v_arv1.kuurs, 1)                                          AS kuurs,
                 case when empty(lcDbKonto) then v_dokprop.konto else lcDbKonto end AS deebet,
