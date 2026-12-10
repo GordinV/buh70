@@ -75,6 +75,7 @@ DECLARE
                                              ); -- получаем константу мин ЗП для алгоритмов ÕP
     l_muud                         text ;
     l_puudumise_liik               text    = params ->> 'puudumise_liik'; -- вид отсутстви, если само отсутствие не задано
+    l_uhendatud_tunnid             numeric = params ->> 'uhendatud_tunnid'; -- если собрали несколько отсутствий в свод
     l_puudumise_tyyp               integer; -- тип отсутствия
     l_puudumise_persent            numeric = 100;
     ULEAJA_KOEF                    numeric = 1.50; -- доплата за переработку
@@ -203,14 +204,14 @@ BEGIN
 
     end if;
 
-    raise notice 'l_palk_koodid %, l_vs_koodid %',l_palk_koodid, l_vs_kooded;
+    raise notice 'l_palk_koodid %, l_vs_koodid %, l_uhendatud_tunnid %',l_palk_koodid, l_vs_kooded, l_uhendatud_tunnid;
 
     -- уменьшаем дни за счет отпусков и т.д.
     RETURN QUERY
         with
             puudumine as (
                              select
-                                 id,
+                                 p.id,
                                  month(p.kpv1)                                                    as kuu,
                                  year(p.kpv2)                                                     as aasta,
                                  p.kpv1                                                           as puudumise_alg_kpv,
@@ -223,7 +224,14 @@ BEGIN
                                  1                                                                as aasta_preemia_kuued,
                                  l_alg_kpv::date                                                  as alg_kpv,
                                  l_lopp_kpv                                                       as lopp_kpv,
-                                 p.paevad                                                         as puudumise_paevad,
+                                 case
+                                     when
+                                         p.puudumiste_liik = 'KOOLITUS' and
+                                         (l_uhendatud_tunnid is not null and l_uhendatud_tunnid > 0)
+                                         then
+                                         l_uhendatud_tunnid / t.toopaev
+                                     else
+                                         p.paevad end::numeric                                    as puudumise_paevad,
                                  coalesce((p.properties ->> 'arvestatud_paevad')::numeric,
                                           p.paevad::numeric)                                      as arvestatud_paevad,
                                  (p.properties ->> 'arvestatud_paevad_j')::numeric                as arvestatud_paevad_j,
@@ -231,11 +239,15 @@ BEGIN
                                  (p.properties ->> 'allikas_j')                                   as allikas_j,
                                  p.puudumiste_liik,
                                  p.tyyp,
-                                 p.summa                                                          as puudumise_tunnid_kokku,
+                                 case
+                                     when l_uhendatud_tunnid is not null and l_uhendatud_tunnid > 0
+                                         then l_uhendatud_tunnid
+                                     else p.summa end                                             as puudumise_tunnid_kokku,
                                  coalesce((p.properties ->> 'uleajatunnid')::numeric, 0)::numeric as puudumise_uleaja_tunnid
 
                              from
-                                 palk.puudumine p
+                                 palk.puudumine                p
+                                     inner join palk.tooleping t on t.id = p.lepingid
                              where
                                    p.id = l_puudumine_id
                                and not kas_virtual
@@ -284,7 +296,7 @@ BEGIN
                                  month(p.alg_kpv)                                     as kuu,
                                  year(p.alg_kpv)                                      as aasta,
                                  p.aasta_preemia_kuued,
-                                 p.puudumise_paevad,
+                                 p.puudumise_paevad::numeric,
                                  p.puudumise_tunnid_kokku,
                                  p.puudumise_uleaja_tunnid,
                                  p.puudumise_tunnid_kokku - p.puudumise_uleaja_tunnid as puudumise_too_aja_tunnid,
@@ -617,7 +629,7 @@ BEGIN
                                                  else 1 end * --поправил 08.06.2026 В.Б
 --                                             case when pp.vs_kooded <@ '{H,ÕP}' then 0 else 1 end *
                                              (pidu_paevad_puhkusel - pigu_paevad_haigusel) -
-                                             pp.katkestuse_paevad)                                              as periodi_puudumiste_paevad,
+                                             pp.katkestuse_paevad)                                                 as periodi_puudumiste_paevad,
                                          sum(pidu_paevad_puhkusel - pigu_paevad_haigusel)                          as pidu_paevad_puudumisel,
                                          sum(case
                                                  when pp.liik = 'PUHKUS' then (
@@ -644,9 +656,10 @@ BEGIN
                                                  else 0 end)                                                       as periodi_muud_paevad,
                                          0                                                                         as kalendripaevad,
                                          sum(-1 *
-                                             palk.get_work_days(jsonb_build_object('alg_kpv', pp.alg_puudumise_kpv,
-                                                                                   'lopp_kpv',
-                                                                                   pp.lopp_puudumise_kpv):: JSON)) as toopaevad,
+                                             (palk.get_work_days(jsonb_build_object('alg_kpv', pp.alg_puudumise_kpv,
+                                                                                    'lopp_kpv',
+                                                                                    pp.lopp_puudumise_kpv):: JSON) -
+                                              coalesce(pp.katkestuse_toopaevad, 0))) as toopaevad,
 
                                          sum
                                          (pigu_paevad_haigusel)                                                    as puhad
@@ -1365,71 +1378,7 @@ BEGIN
                              group by
                                  a.lepingid, a.tegev, a.allikas, a.artikkel, a.tunnus, params.jsonb_periods, pa.lisa
                          ),
-
-/*            -- продолжение ЗП (старая версия, по дням)
-            palk_leping_ as (
-                             with
-                                 palk as (
-                                             select
-                                                 l.id as leping_id,
-                                                 params.puudumise_alg_kpv,
-                                                 params.puudumise_lopp_kpv,
-                                                 l.palk,
-                                                 (
-                                                     select
-                                                         kuu_summa
-                                                     from
-                                                         libs.proj_laiendus          pl
-                                                             inner join libs.library p on p.id = pl.proj_id
-                                                     where
-                                                           pl.leping_id = l.id
-                                                       and (p.properties::JSONB ->> 'proj_kuni')::DATE >= current_date
-                                                       and p.kood in (
-                                                                         select
-                                                                             l.properties::JSONB ->> 'proj'
-                                                                         from
-                                                                             palk.palk_kaart             pk
-                                                                                 inner join libs.library l on l.id = pk.libid
-                                                                         where
-                                                                               pk.lepingid = l.id
-                                                                           and l.properties::JSONB ->> 'proj' is not null
-                                                                     )
-                                                     order by (p.properties::jsonb ->> 'proj_alates')::date desc
-                                                     limit 1
-                                                 )    as proj_palk
-
-                                             from
-                                                 lepingud l,
-                                                          params
-                                 )
-
-
-                             select
-                                 palk.leping_id                                                as leping_id,
-                                 p.period_start,
-                                 p.period_finish,
-                                 p.work_days_in_period,
-                                 p.work_days_in_month,
-                                 sum(p.work_days_in_period) over (partition by palk.leping_id) as arv_days,
-                                 palk.puudumise_alg_kpv,
-                                 palk.puudumise_lopp_kpv,
-                                 coalesce(palk.proj_palk, palk.palk)                           as palk,
-                                 round((coalesce(palk.proj_palk, palk.palk) / p.work_days_in_month), 2) *
-                                 p.work_days_in_period                                         as arv_palk,
-                                 'Period: ' || to_char(p.period_start, 'DD.MM.YYYY') || '-' ||
-                                 to_char(p.period_finish, 'DD.MM.YYYY') || 'kuu tööpäevad:' ||
-                                 p.work_days_in_month::text ||
-                                 ' periodi tööpäevad:' || p.work_days_in_period::text          as selg
-                             from
-                                 palk,
-                                 params,
-                                 palk.fnc_get_periodis_from_date_range(params.jsonb_params) p
-                             where
-                                   coalesce(l_puudumine_id, 0) > 0
-                                   -- только для заданных видов отсутствия
-                               and l_palk_koodid @> l_vs_kooded
-                         ),
-*/ -- продолжение ЗП (новая версия, по часам)
+            -- продолжение ЗП (новая версия, по часам)
             palk_leping as (
                              with
                                  palk as (
@@ -1495,7 +1444,8 @@ BEGIN
                                                          jsonb_build_object(
                                                                  'kuu', month(
                                                                  params.puudumise_alg_kpv), 'aasta', year(
-                                                                         params.puudumise_alg_kpv), 'lepingid', params.leping_id,'toograf',1)) t
+                                                                         params.puudumise_alg_kpv), 'lepingid',
+                                                                 params.leping_id, 'toograf', 1)) t
                                          )
 
                              select
@@ -1504,7 +1454,7 @@ BEGIN
                                  p.period_finish,
                                  p.work_days_in_period,
                                  -- кол-во рабочих часов в периоде
-                                 p.work_days_in_period * kuu.toopaev as periodi_puudu_tunnid,
+                                 p.work_days_in_period * kuu.toopaev                 as periodi_puudu_tunnid,
                                  p.work_days_in_month,
                                  sum(
                                  p.work_days_in_period) over (
@@ -1543,7 +1493,7 @@ BEGIN
                                    coalesce(l_puudumine_id, 0) > 0
                                    -- только для заданных видов отсутствия
                                and l_palk_koodid @> l_vs_kooded
-                               and p.work_days_in_month  > 0
+                               and p.work_days_in_month > 0
                                and kuu.lepingu_kuu_tunnid > 0
                          )
                 ,
@@ -1758,7 +1708,7 @@ BEGIN
                                 0.01 * l_puudumise_persent * (
                                     a.summa_kokku / p.kal_paevad_puhata), 2) *
                         pd.arvestatud_paevad):: NUMERIC(12, 2)                       as puhkuse_summa,
-                    pd.arvestatud_paevad::NUMERIC                          as arv_paevad_perioodis,
+                    pd.arvestatud_paevad::NUMERIC                                    as arv_paevad_perioodis,
                     a.lepingid:: INTEGER                                             as leping_id,
                     '':: varchar(20)                                                 as allikas,
                     '':: varchar(20)                                                 as tegev,
@@ -1889,52 +1839,10 @@ BEGIN
                         inner join paevad p on p.lepingid = a.lepingid,
                                           params
                 where
-                      p.arvestatud_paevad > 0
+                      1 = 1
+                  and p.arvestatud_paevad > 0
                   and p.toopaevad > 0
                   and l_keskpalk_toopaev_koodid @> l_vs_kooded
-/*                union all
-                select
-                    'Arveldus (Tunnid)' ::varchar(100)                                           as algoritm,
-                    'Töötunnid periodis:' || tk.tunnid_kokku::text ||
-                    ' puudumised:' || p.puudumiste_periods ||
-                    ', Arveldused kokku:' || round(a.summa_kokku, 2)::text || ' kasutatud koodid: ' ||
-                    array_to_string(get_unique_value_from_array(a.used_palk_koodid), ',') ::text as selg,
-                    round(a.summa_kokku / tk.tunnid_kokku, 4):: NUMERIC                          as avg_paeva_summa,
-                    (round((a.summa_kokku / tk.tunnid_kokku), 2) *
-                     params.puudumise_too_aja_tunnid +
-                        -- добавим переработку
-                     round((a.summa_kokku / tk.tunnid_kokku), 2) *
-                     ULEAJA_KOEF *
-                     params.puudumise_uleaja_tunnid)::numeric(12, 2)                             as puhkuse_summa,
-                    params.puudumise_tunnid_kokku::integer                                       as arv_paevad_perioodis,
-                    a.lepingid:: INTEGER                                                         as leping_id,
-                    a.allikas:: varchar(20)                                                      as allikas,
-                    a.tegev:: varchar(20)                                                        as tegev,
-                    a.artikkel:: varchar(20)                                                     as artikkel,
-                    a.tunnus:: varchar(20)                                                       as tunnus,
-                    jsonb_build_object('details', a.details, 'lisa', a.lisa)::jsonb              as details,
-                    false                                                                        as eri_arvestus
-                from
-                    params,
-                    arveldus a
-                        inner join paevad p on p.lepingid = a.lepingid,
-                    (
-                        select
-                            sum(kokku) as tunnid_kokku,
-                            sum(too)   as tunnid_too
-                        from
-                            params,
-                            palk.palk_taabel1 pt
-                        where
-                              pt.lepingid = params.leping_id
-                          and make_date(pt.aasta, pt.kuu, 1) >= params.kpv1
-                          and get_last_day(make_date(pt.aasta, pt.kuu, 1)) <= params.kpv2
-                          and pt.status::text <> 'deleted'
-                    ) as tk
-                where
-                      tk.tunnid_kokku > 0
-                  and l_keskpalk_toopaev_tund_koodid @> l_vs_kooded
-*/
                 union all
 -- Ручное корректирование
                 select
@@ -1948,7 +1856,7 @@ BEGIN
                                 (
                                     a.summa_kokku / p.toopaevad), 2) *
                         params.puudumise_paevad)::numeric(12, 2) as puhkuse_summa,
-                    params.puudumise_paevad::integer             as arv_paevad_perioodis,
+                    params.puudumise_paevad::numeric             as arv_paevad_perioodis,
                     a.lepingid:: INTEGER                         as leping_id,
                     '':: varchar(20)                             as allikas,
                     '':: varchar(20)                             as tegev,
@@ -2081,7 +1989,6 @@ BEGIN
                             'Palk'::varchar(100)                     as algoritm,
                             array_to_string(
                                     a.selg, ',')                     as selg,
---                            round(a.arv_palk / a.arv_days, 2):: NUMERIC as avg_paeva_summa,
                             round(
                                     a.tunni_hind, 2):: NUMERIC       as avg_paeva_summa,
                             round(
@@ -2103,28 +2010,27 @@ BEGIN
                                 select
                                     p.leping_id,
                                     array_agg(
-                                            p.selg)                as selg,
+                                            p.selg)            as selg,
                                     max(
-                                            p.arv_palk)            as arv_palk,
+                                            p.arv_palk)        as arv_palk,
                                     max(
-                                            p.arv_days)            as arv_days,
+                                            p.arv_days)        as arv_days,
                                     max(
-                                            p.tunni_hind)          as tunni_hind,
+                                            p.tunni_hind)      as tunni_hind,
                                     max(
-                                            p.tootunnid_kokku)     as tootunnid_kokku,
+                                            p.tootunnid_kokku) as tootunnid_kokku,
                                     jsonb_agg(
                                             jsonb_build_object(
                                                     'summa', round(
                                                     p.arv_palk, 2),
                                                     'paevad', p.work_days_in_period,
-                                                    'period_start',p.period_start,
+                                                    'period_start', p.period_start,
                                                     'tunnid', p.tootunnid_kokku,
-                                                    'tunni_hind',p.tunni_hind,
-                                                    'perioodi_puudu_tunnid',p.periodi_puudu_tunnid,
-                                                    'perioodi_summa',round((p.tunni_hind * p.periodi_puudu_tunnid),2)
-
+                                                    'tunni_hind', p.tunni_hind,
+                                                    'perioodi_puudu_tunnid', p.periodi_puudu_tunnid,
+                                                    'perioodi_summa', round((p.tunni_hind * p.periodi_puudu_tunnid), 2)
                                             )
-                                    ) as details
+                                    )                          as details
                                 from
                                     palk_leping p
                                 group by p.leping_id
