@@ -645,14 +645,24 @@ BEGIN
                     if v_kesk_palk.algorithm in ('Palk', 'Kokkuleppe summa', 'miinimunpalk') then
                         -- ищем подходящий период в расчете
 
-                        l_summa = v_kesk_palk.data::jsonb -> (i - 1) ->> 'perioodi_summa';
-                        l_arv_paevad_perioodis = v_kesk_palk.data::jsonb -> (i - 1) ->> 'paevad';
-                        l_alg_kpv_perioodis = v_kesk_palk.data::jsonb -> (i - 1) ->> 'period_start';
+                        l_summa = coalesce(
+                                (v_kesk_palk.data::jsonb -> (i - 1) ->> 'perioodi_summa')::numeric(12, 2),
+                                (v_kesk_palk.data::jsonb -> (i - 1) ->> 'summa')::numeric(12, 2)
+                                  );
+                        l_arv_paevad_perioodis = (v_kesk_palk.data::jsonb -> (i - 1) ->> 'paevad')::numeric;
+                        l_alg_kpv_perioodis = (v_kesk_palk.data::jsonb -> (i - 1) ->> 'period_start')::date;
                         l_lopp_kpv_perioodis = get_last_day(l_alg_kpv_perioodis);
 
                         if l_lopp_kpv_perioodis > v_puudumine.kpv2 then
                             l_lopp_kpv_perioodis = v_puudumine.kpv2;
                         end if;
+
+                        -- контроль периода для модуля ЗП по реальной дате периода
+                        IF NOT (ou.fnc_aasta_palk_kontrol(v_user.rekvid, l_lopp_kpv_perioodis))
+                        THEN
+                            RAISE EXCEPTION 'Viga, periodi kontrol %', l_lopp_kpv_perioodis;
+                        END IF;
+
                         raise notice 'v_kesk_palk.data %',v_kesk_palk.data;
                         raise notice 'v_kesk_palk.algorithm %, i %, l_summa %',v_kesk_palk.algorithm, i, l_summa;
 
