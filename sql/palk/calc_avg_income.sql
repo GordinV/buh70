@@ -1,5 +1,5 @@
 DROP FUNCTION IF EXISTS palk.calc_avg_income_vacation(INTEGER, params JSON);
-DROP FUNCTION IF EXISTS palk.calc_avg_income_vacation_(INTEGER, params JSON);
+DROP FUNCTION IF EXISTS palk.calc_avg_income_vacation(INTEGER, params JSON);
 
 --tahtpaevad
 CREATE OR
@@ -565,7 +565,7 @@ BEGIN
                              union all
                              -- добавим закешированные суммы
                              select
-                                 s.siht_leping_id                                                   as lepingid, -- подменяем отсутствия по основному договору на договор, который в расчете
+                                 params.leping_id                                                   as lepingid, -- подменяем отсутствия по основному договору на договор, который в расчете
                                  s.vs_kooded,
                                  s.alg_puudumise_kpv,                                                            -- дата начала отсутствия с поправкой на период расчета
                                  s.lopp_puudumise_kpv,
@@ -590,103 +590,99 @@ BEGIN
                                                        periods p
                                                )
                          ),
-
             puudumised_periodi_jargi as (
-                             select
-                                 max(p.period)                    as period,
-                                 max(p.lepingid)                  as lepingid,
-                                 max(p.liik)                      as liik,
-                                 max(p.periods)                   as periods,
-                                 sum(p.periodi_puudumiste_paevad) as periodi_puudumiste_paevad,
-                                 sum(p.pidu_paevad_puudumisel)    as pidu_paevad_puudumisel,
-                                 sum(p.periodi_puhkuse_paevad)    as periodi_puhkuse_paevad,
-                                 sum(p.periodi_haiguse_paevad)    as periodi_haiguse_paevad,
-                                 sum(p.periodi_koolituse_paevad)  as periodi_koolituse_paevad,
-                                 sum(p.periodi_muud_paevad)       as periodi_muud_paevad,
-                                 sum(p.kalendripaevad)            as kalendripaevad,
-                                 sum(p.toopaevad)                 as toopaevad,
-                                 sum(p.puhad)                     as puhad
-                             from
-                                 (
-                                     select
-                                         pp.period,
-                                         pp.lepingid,
-                                         array_agg(pp.liik)                                                        as liik,
-                                         array_agg(to_char(pp.alg_puudumise_kpv, 'DD.MM.YYYY') || ' - ' ||
-                                                   to_char(pp.lopp_puudumise_kpv, 'DD.MM.YYYY')::text ||
-                                                   ', paevad:' ||
-                                                   ((pp.lopp_puudumise_kpv - pp.alg_puudumise_kpv) + 1 -
-                                                    case
-                                                        when pp.vs_kooded <@ '{ÕP}' then 0
-                                                        else 1 end * --поправил 08.06.2026 В.Б
---                                                    case when pp.vs_kooded <@ '{H,ÕP}' then 0 else 1 end *
-                                                    (pidu_paevad_puhkusel - pigu_paevad_haigusel) -
-                                                    pp.katkestuse_toopaevad)::text)                                as periods,
-                                         sum((pp.lopp_puudumise_kpv - pp.alg_puudumise_kpv) + 1 -
-                                             -- кроме больничного и учебного
-                                             case
-                                                 when pp.vs_kooded <@ '{ÕP}' then 0
-                                                 else 1 end * --поправил 08.06.2026 В.Б
+                                             select
+                                                 p.period                         as period,
+                                                 max(p.lepingid)                  as lepingid,
+                                                 max(p.liik)                      as liik,
+                                                 max(p.periods)                   as periods,
+                                                 sum(p.periodi_puudumiste_paevad) as periodi_puudumiste_paevad,
+                                                 sum(p.pidu_paevad_puudumisel)    as pidu_paevad_puudumisel,
+                                                 sum(p.periodi_puhkuse_paevad)    as periodi_puhkuse_paevad,
+                                                 sum(p.periodi_haiguse_paevad)    as periodi_haiguse_paevad,
+                                                 sum(p.periodi_koolituse_paevad)  as periodi_koolituse_paevad,
+                                                 sum(p.periodi_muud_paevad)       as periodi_muud_paevad,
+                                                 sum(p.kalendripaevad)            as kalendripaevad,
+                                                 sum(p.toopaevad)                 as toopaevad,
+                                                 sum(p.puhad)                     as puhad
+                                             from
+                                                 (
+                                                     select
+                                                         pp.period,
+                                                         max(pp.lepingid)                                          as lepingid,
+                                                         array_agg(pp.liik)                                        as liik,
+                                                         array_agg(to_char(pp.alg_puudumise_kpv, 'DD.MM.YYYY') || ' - ' ||
+                                                                   to_char(pp.lopp_puudumise_kpv, 'DD.MM.YYYY')::text ||
+                                                                   ', paevad:' ||
+                                                                   ((pp.lopp_puudumise_kpv - pp.alg_puudumise_kpv) + 1 -
+                                                                    case when pp.vs_kooded <@ '{ÕP}' then 0 else 1 end *
+                                                                    (pidu_paevad_puhkusel - pigu_paevad_haigusel) -
+                                                                    pp.katkestuse_toopaevad)::text)                as periods,
+                                                         sum((pp.lopp_puudumise_kpv - pp.alg_puudumise_kpv) + 1 -
+                                                             -- кроме больничного и учебного
+                                                             case
+                                                                 when pp.vs_kooded <@ '{ÕP}' then 0
+                                                                 else 1 end * --поправил 08.06.2026 В.Б
 --                                             case when pp.vs_kooded <@ '{H,ÕP}' then 0 else 1 end *
-                                             (pidu_paevad_puhkusel - pigu_paevad_haigusel) -
-                                             pp.katkestuse_paevad)                                                 as periodi_puudumiste_paevad,
-                                         sum(pidu_paevad_puhkusel - pigu_paevad_haigusel)                          as pidu_paevad_puudumisel,
-                                         sum(case
-                                                 when pp.liik = 'PUHKUS' then (
-                                                     (pp.lopp_puudumise_kpv - pp.alg_puudumise_kpv) + 1 -
-                                                     pidu_paevad_puhkusel - pp.katkestuse_paevad)
-                                                 else 0 end)                                                       as periodi_puhkuse_paevad,
-                                         sum(case
-                                                 when pp.liik = 'HAIGUS' then (
-                                                     (pp.lopp_puudumise_kpv - pp.alg_puudumise_kpv) + 1 -
-                                                     case
-                                                         when pp.vs_kooded <@ '{H,ÕP}' then 0
-                                                         else 1 end * --поправил 08.06.2026 В.Б
+                                                             (pidu_paevad_puhkusel - pigu_paevad_haigusel) -
+                                                             pp.katkestuse_paevad)                        as periodi_puudumiste_paevad,
+                                                         sum(pidu_paevad_puhkusel - pigu_paevad_haigusel) as pidu_paevad_puudumisel,
+                                                         sum(case
+                                                                 when pp.liik = 'PUHKUS' then (
+                                                                     (pp.lopp_puudumise_kpv - pp.alg_puudumise_kpv) + 1 -
+                                                                     pidu_paevad_puhkusel - pp.katkestuse_paevad)
+                                                                 else 0 end)                              as periodi_puhkuse_paevad,
+                                                         sum(case
+                                                                 when pp.liik = 'HAIGUS' then (
+                                                                     (pp.lopp_puudumise_kpv - pp.alg_puudumise_kpv) + 1 -
+                                                                     case
+                                                                         when pp.vs_kooded <@ '{H,ÕP}' then 0
+                                                                         else 1 end * --поправил 08.06.2026 В.Б
 --                                                     case when pp.vs_kooded <@ '{H,ÕP}' then 0 else 1 end *
-                                                     pidu_paevad_puhkusel + pigu_paevad_haigusel -
-                                                     pp.katkestuse_toopaevad)
-                                                 else 0 end)                                                       as periodi_haiguse_paevad,
-                                         sum(case
-                                                 when pp.liik = 'KOOLITUS' then (pp.tootunnid / 8)
-                                                 else 0 end)::numeric                                              as periodi_koolituse_paevad,
-                                         sum(case
-                                                 when pp.liik not in ('HAIGUS', 'PUHKUS', 'KOOLITUS') then (
-                                                     (pp.lopp_puudumise_kpv - pp.alg_puudumise_kpv) + 1 -
-                                                     pidu_paevad_puhkusel - pp.katkestuse_toopaevad)
-                                                 else 0 end)                                                       as periodi_muud_paevad,
-                                         0                                                                         as kalendripaevad,
-                                         sum(-1 *
-                                             (palk.get_work_days(jsonb_build_object('alg_kpv', pp.alg_puudumise_kpv,
-                                                                                    'lopp_kpv',
-                                                                                    pp.lopp_puudumise_kpv):: JSON) -
-                                              coalesce(pp.katkestuse_toopaevad, 0))) as toopaevad,
+                                                                     pidu_paevad_puhkusel + pigu_paevad_haigusel -
+                                                                     pp.katkestuse_toopaevad)
+                                                                 else 0 end)                              as periodi_haiguse_paevad,
+                                                         sum(case
+                                                                 when pp.liik = 'KOOLITUS' then (pp.tootunnid / 8)
+                                                                 else 0 end)::numeric                     as periodi_koolituse_paevad,
+                                                         sum(case
+                                                                 when pp.liik not in ('HAIGUS', 'PUHKUS', 'KOOLITUS') then (
+                                                                     (pp.lopp_puudumise_kpv - pp.alg_puudumise_kpv) + 1 -
+                                                                     pidu_paevad_puhkusel - pp.katkestuse_toopaevad)
+                                                                 else 0 end)                              as periodi_muud_paevad,
+                                                         0                                                as kalendripaevad,
+                                                         sum(-1 *
+                                                             (palk.get_work_days(jsonb_build_object('alg_kpv', pp.alg_puudumise_kpv,
+                                                                                                    'lopp_kpv',
+                                                                                                    pp.lopp_puudumise_kpv):: JSON) -
+                                                              coalesce(pp.katkestuse_toopaevad, 0)))      as toopaevad,
 
-                                         sum
-                                         (pigu_paevad_haigusel)                                                    as puhad
-                                     from
-                                         puudumiste_paevad pp
-                                     group by pp.lepingid, pp.period
-                                     union all
-                                     select
-                                         p.period,
-                                         0    as lepingid,
-                                         null as liik,
-                                         null as periods,
-                                         0    as periodi_puudumiste_paevad,
-                                         0    as pidu_paevad_puudumisel,
-                                         0    as periodi_puhkuse_paevad,
-                                         0    as periodi_haiguse_paevad,
-                                         0    as periodi_koolituse_paevad,
-                                         0    as periodi_muud_paevad,
-                                         p.kalendripaevad,
-                                         p.toopaevad,
-                                         p.puhad
-                                     from
-                                         periods p
---                                     group by p.period
---                                     order by p.period
-                                 ) p
-                         ),
+                                                         sum
+                                                         (pigu_paevad_haigusel)                           as puhad
+                                                     from
+                                                         puudumiste_paevad pp
+                                                     group by pp.period
+                                                     union all
+                                                     select
+                                                         p.period,
+                                                         0    as lepingid,
+                                                         null as liik,
+                                                         null as periods,
+                                                         0    as periodi_puudumiste_paevad,
+                                                         0    as pidu_paevad_puudumisel,
+                                                         0    as periodi_puhkuse_paevad,
+                                                         0    as periodi_haiguse_paevad,
+                                                         0    as periodi_koolituse_paevad,
+                                                         0    as periodi_muud_paevad,
+                                                         p.kalendripaevad,
+                                                         p.toopaevad,
+                                                         p.puhad
+                                                     from
+                                                         periods p
+                                                 ) p
+                                             group by p.period
+                                             order by p.period
+                                         ),
             -- убрал группировку по догорам чтобы схлопнуть расчет рабюдней
             puudumised as (
                              select
@@ -698,8 +694,7 @@ BEGIN
                                  array_agg(
                                          array_to_string(
                                                  case
-                                                     when periods[
-                                                         0] is null then (
+                                                     when periods[1] is null then (
                                                                              select
                                                                                  array_agg(
                                                                                          period)
@@ -710,7 +705,7 @@ BEGIN
                                          ))                         as periods,
                                  array_agg(
                                          array_to_string(
-                                                 pp.periods, '.'))  as periods_for_selg,
+                                                 pp.periods, '.')) filter (where pp.periods is not null) as periods_for_selg,
                                  sum(
                                          periodi_puudumiste_paevad) as puudumiste_paevad,
                                  sum(
