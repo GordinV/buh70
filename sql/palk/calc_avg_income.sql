@@ -75,7 +75,8 @@ DECLARE
                                              ); -- получаем константу мин ЗП для алгоритмов ÕP
     l_muud                         text ;
     l_puudumise_liik               text    = params ->> 'puudumise_liik'; -- вид отсутстви, если само отсутствие не задано
-    l_uhendatud_tunnid             numeric = params ->> 'uhendatud_tunnid'; -- если собрали несколько отсутствий в свод
+    l_uhendatud_tunnid             numeric = (params ->> 'uhendatud_tunnid')::numeric; -- если собрали несколько отсутствий в свод
+    l_uhendatud_paevad             numeric = (params ->> 'uhendatud_paevad')::numeric; -- если собрали несколько отсутствий в свод (дни)
     l_puudumise_tyyp               integer; -- тип отсутствия
     l_puudumise_persent            numeric = 100;
     ULEAJA_KOEF                    numeric = 1.50; -- доплата за переработку
@@ -204,7 +205,7 @@ BEGIN
 
     end if;
 
-    raise notice 'l_palk_koodid %, l_vs_koodid %, l_uhendatud_tunnid %',l_palk_koodid, l_vs_kooded, l_uhendatud_tunnid;
+    raise notice 'l_palk_koodid %, l_vs_koodid %, l_uhendatud_tunnid %, l_uhendatud_paevad %',l_palk_koodid, l_vs_kooded, l_uhendatud_tunnid, l_uhendatud_paevad;
 
     -- уменьшаем дни за счет отпусков и т.д.
     RETURN QUERY
@@ -230,10 +231,18 @@ BEGIN
                                          (l_uhendatud_tunnid is not null and l_uhendatud_tunnid > 0)
                                          then
                                          l_uhendatud_tunnid / t.toopaev
+                                     when l_uhendatud_paevad is not null and l_uhendatud_paevad > 0
+                                         then
+                                         l_uhendatud_paevad
                                      else
                                          p.paevad end::numeric                                    as puudumise_paevad,
-                                 coalesce((p.properties ->> 'arvestatud_paevad')::numeric,
-                                          p.paevad::numeric)                                      as arvestatud_paevad,
+                                 case
+                                     when l_uhendatud_paevad is not null and l_uhendatud_paevad > 0
+                                         then
+                                         l_uhendatud_paevad
+                                     else
+                                         coalesce((p.properties ->> 'arvestatud_paevad')::numeric,
+                                                  p.paevad::numeric) end                          as arvestatud_paevad,
                                  (p.properties ->> 'arvestatud_paevad_j')::numeric                as arvestatud_paevad_j,
                                  (p.properties ->> 'allikas_e')                                   as allikas_e,
                                  (p.properties ->> 'allikas_j')                                   as allikas_j,
@@ -266,8 +275,14 @@ BEGIN
                                  1                      as aasta_preemia_kuued,
                                  l_alg_kpv::date        as alg_kpv,
                                  l_lopp_kpv             as lopp_kpv,
-                                 1::numeric             as puudumise_paevad,
-                                 1::numeric             as arvestatud_paevad,
+                                 case
+                                     when l_uhendatud_paevad is not null and l_uhendatud_paevad > 0
+                                         then l_uhendatud_paevad
+                                     else 1 end::numeric as puudumise_paevad,
+                                 case
+                                     when l_uhendatud_paevad is not null and l_uhendatud_paevad > 0
+                                         then l_uhendatud_paevad
+                                     else 1 end::numeric as arvestatud_paevad,
                                  0::numeric             as arvestatud_paevad_j,
                                  null::text             as allikas_e,
                                  null::text             as allikas_j,
@@ -533,7 +548,11 @@ BEGIN
                                              ELSE p.properties ->> 'puudumiste_kood'
                                              END::VARCHAR(10)                                  AS puudumiste_kood,
                                          tyyp.vs_kooded,
-                                         (p.properties ->> 'koolituse_paevad')::numeric(12, 4) as koolituse_paevad
+                                         coalesce(
+                                                 nullif((p.properties ->> 'koolituse_paevad')::numeric(12, 4), 0),
+                                                 round(p.summa / nullif(t.toopaev, 0), 4),
+                                                 round(p.summa / 8.0, 4)
+                                         )::numeric(12, 4)                                     as koolituse_paevad
                                      FROM
                                          params,
                                          palk.puudumine p
@@ -614,18 +633,24 @@ BEGIN
                                                          array_agg(to_char(pp.alg_puudumise_kpv, 'DD.MM.YYYY') || ' - ' ||
                                                                    to_char(pp.lopp_puudumise_kpv, 'DD.MM.YYYY')::text ||
                                                                    ', paevad:' ||
-                                                                   ((pp.lopp_puudumise_kpv - pp.alg_puudumise_kpv) + 1 -
-                                                                    case when pp.vs_kooded <@ '{ÕP}' then 0 else 1 end *
-                                                                    (pidu_paevad_puhkusel - pigu_paevad_haigusel) -
-                                                                    pp.katkestuse_toopaevad)::text)                as periods,
-                                                         sum((pp.lopp_puudumise_kpv - pp.alg_puudumise_kpv) + 1 -
-                                                             -- кроме больничного и учебного
-                                                             case
-                                                                 when pp.vs_kooded <@ '{ÕP}' then 0
-                                                                 else 1 end * --поправил 08.06.2026 В.Б
---                                             case when pp.vs_kooded <@ '{H,ÕP}' then 0 else 1 end *
-                                                             (pidu_paevad_puhkusel - pigu_paevad_haigusel) -
-                                                             pp.katkestuse_paevad)                        as periodi_puudumiste_paevad,
+                                                                   (case
+                                                                        when pp.liik = 'KOOLITUS'
+                                                                            then round(pp.koolituse_paevad, 2)
+                                                                        else (pp.lopp_puudumise_kpv - pp.alg_puudumise_kpv) + 1 -
+                                                                             case when pp.vs_kooded <@ '{ÕP}' then 0 else 1 end *
+                                                                             (pidu_paevad_puhkusel - pigu_paevad_haigusel) -
+                                                                             pp.katkestuse_toopaevad
+                                                                    end)::text)                           as periods,
+                                                         sum(case
+                                                                 when pp.liik = 'KOOLITUS' then pp.koolituse_paevad
+                                                                 else (pp.lopp_puudumise_kpv - pp.alg_puudumise_kpv) + 1 -
+                                                                      -- кроме больничного и учебного
+                                                                      case
+                                                                          when pp.vs_kooded <@ '{ÕP}' then 0
+                                                                          else 1 end * --поправил 08.06.2026 В.Б
+                                                                      (pidu_paevad_puhkusel - pigu_paevad_haigusel) -
+                                                                      pp.katkestuse_paevad
+                                                             end)::numeric                                as periodi_puudumiste_paevad,
                                                          sum(pidu_paevad_puhkusel - pigu_paevad_haigusel) as pidu_paevad_puudumisel,
                                                          sum(case
                                                                  when pp.liik = 'PUHKUS' then (
@@ -638,13 +663,12 @@ BEGIN
                                                                      case
                                                                          when pp.vs_kooded <@ '{H,ÕP}' then 0
                                                                          else 1 end * --поправил 08.06.2026 В.Б
---                                                     case when pp.vs_kooded <@ '{H,ÕP}' then 0 else 1 end *
                                                                      pidu_paevad_puhkusel + pigu_paevad_haigusel -
                                                                      pp.katkestuse_toopaevad)
                                                                  else 0 end)                              as periodi_haiguse_paevad,
-                                                         sum(case
-                                                                 when pp.liik = 'KOOLITUS' then (pp.tootunnid / 8)
-                                                                 else 0 end)::numeric                     as periodi_koolituse_paevad,
+                                                         round(sum(case
+                                                                       when pp.liik = 'KOOLITUS' then pp.koolituse_paevad
+                                                                       else 0 end), 2)::numeric           as periodi_koolituse_paevad,
                                                          sum(case
                                                                  when pp.liik not in ('HAIGUS', 'PUHKUS', 'KOOLITUS') then (
                                                                      (pp.lopp_puudumise_kpv - pp.alg_puudumise_kpv) + 1 -
@@ -652,10 +676,13 @@ BEGIN
                                                                  else 0 end)                              as periodi_muud_paevad,
                                                          0                                                as kalendripaevad,
                                                          sum(-1 *
-                                                             (palk.get_work_days(jsonb_build_object('alg_kpv', pp.alg_puudumise_kpv,
-                                                                                                    'lopp_kpv',
-                                                                                                    pp.lopp_puudumise_kpv):: JSON) -
-                                                              coalesce(pp.katkestuse_toopaevad, 0)))      as toopaevad,
+                                                             case
+                                                                 when pp.liik = 'KOOLITUS' then pp.koolituse_paevad
+                                                                 else palk.get_work_days(jsonb_build_object('alg_kpv', pp.alg_puudumise_kpv,
+                                                                                                            'lopp_kpv',
+                                                                                                            pp.lopp_puudumise_kpv):: JSON) -
+                                                                      coalesce(pp.katkestuse_toopaevad, 0)
+                                                             end)::numeric                                as toopaevad,
 
                                                          sum
                                                          (pigu_paevad_haigusel)                           as puhad
@@ -1304,12 +1331,12 @@ BEGIN
                                                  'period', p.period,
                                                  'summa', 0,
                                                  'konto', '',
-                                                 'toopaevad', ppj.toopaevad::integer,
+                                                 'toopaevad', round(ppj.toopaevad::numeric, 2),
                                                  'kalendripaevad', ppj.kalendripaevad::integer,
                                                  'puhad', ppj.puhad,
                                                  'puhkus', ppj.periodi_puhkuse_paevad,
                                                  'haigus', ppj.periodi_haiguse_paevad,
-                                                 'koolitus', ppj.periodi_koolituse_paevad,
+                                                 'koolitus', round(ppj.periodi_koolituse_paevad::numeric, 2),
                                                  'muud_puudumised', ppj.periodi_muud_paevad
                                          )) as lisa
                              from
@@ -1350,12 +1377,12 @@ BEGIN
                                                  'period', a.period,
                                                  'summa', summa,
                                                  'konto', a.konto,
-                                                 'toopaevad', p.toopaevad::integer,
+                                                 'toopaevad', round(p.toopaevad::numeric, 2),
                                                  'kalendripaevad', p.kalendripaevad::integer,
                                                  'puhad', p.puhad,
                                                  'puhkus', p.periodi_puhkuse_paevad,
                                                  'haigus', p.periodi_haiguse_paevad,
-                                                 'koolitus', p.periodi_koolituse_paevad,
+                                                 'koolitus', round(p.periodi_koolituse_paevad::numeric, 2),
                                                  'muud_puudumised', p.periodi_muud_paevad
                                          )) || coalesce(
                                          pa.lisa, '[]'::jsonb)             as lisa,
@@ -1885,7 +1912,7 @@ BEGIN
                                 (
                                     a.summa_kokku / p.arvestatud_paevad), 2) *
                         params.puudumise_paevad)::numeric(12, 2)              as puhkuse_summa,
-                    p.arvestatud_paevad::integer                              as arv_paevad_perioodis,
+                    round(p.arvestatud_paevad, 2)::NUMERIC                    as arv_paevad_perioodis,
                     a.lepingid:: INTEGER                                      as leping_id,
                     a.allikas:: varchar(20)                                   as allikas,
                     a.tegev:: varchar(20)                                     as tegev,
@@ -1916,7 +1943,7 @@ BEGIN
                                         (
                                             a.summa_kokku / p.arvestatud_paevad), 2) *
                                 params.puudumise_paevad))::numeric(12, 2)              as puhkuse_summa,
-                    params.puudumise_paevad::integer                                   as arv_paevad_perioodis,
+                    round(params.puudumise_paevad, 2)::NUMERIC                         as arv_paevad_perioodis,
                     a.lepingid:: INTEGER                                               as leping_id,
                     '':: varchar(20)                                                   as allikas,
                     '':: varchar(20)                                                   as tegev,
