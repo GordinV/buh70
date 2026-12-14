@@ -217,6 +217,7 @@ BEGIN
                                                   l.kood = l_kood
                                               and l.status < 3
                                               and l.library = 'RAHA'
+
                                         ) then
                                         v_arv_details.arv_rea =
                                                 v_arv_details.arv_rea::jsonb || jsonb_build_object('kood3', l_kood);
@@ -234,6 +235,10 @@ BEGIN
                                               and l.status < 3
                                               and l.library = 'TUNNUS'
                                               and l.rekvid = l_rekv_id
+                                              and (l.properties::jsonb ->>'valid' is null or
+                                                   case when ltrim(rtrim(l.properties::jsonb ->>'valid')) = '' then ( (l_doc ->> 'kpv')::date)::text
+                                                        else (l.properties::jsonb ->>'valid') end::date >=  (l_doc ->> 'kpv')::date)
+
                                         ) then
                                         v_arv_details.arv_rea =
                                                 v_arv_details.arv_rea::jsonb || jsonb_build_object('tunnus', l_kood);
@@ -250,6 +255,10 @@ BEGIN
                                               and l.status < 3
                                               and l.library = 'PROJ'
                                               and l.rekvid = l_rekv_id
+                                              and (l.properties::jsonb ->>'valid' is null or
+                                                   case when ltrim(rtrim(l.properties::jsonb ->>'valid')) = '' then ( (l_doc ->> 'kpv')::date)::text
+                                                        else (l.properties::jsonb ->>'valid') end::date >=  (l_doc ->> 'kpv')::date)
+
                                         ) then
                                         v_arv_details.arv_rea =
                                                 v_arv_details.arv_rea::jsonb || jsonb_build_object('proj', l_kood);
@@ -267,6 +276,9 @@ BEGIN
                                               and l.status < 3
                                               and l.library = 'URITUS'
                                               and l.rekvid = l_rekv_id
+                                              and (l.properties::jsonb ->>'valid' is null or
+                                                   case when ltrim(rtrim(l.properties::jsonb ->>'valid')) = '' then ( (l_doc ->> 'kpv')::date)::text
+                                                        else (l.properties::jsonb ->>'valid') end::date >=  (l_doc ->> 'kpv')::date)
                                         ) then
                                         v_arv_details.arv_rea =
                                                 v_arv_details.arv_rea::jsonb || jsonb_build_object('kood4', l_kood);
