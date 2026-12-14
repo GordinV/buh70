@@ -38,12 +38,13 @@ DECLARE
     doc_doklausid     INTEGER = doc_data ->> 'doklausid';
     doc_maksepaev     DATE    = coalesce((doc_data ->> 'maksepaev')::DATE, current_date);
     doc_selg          TEXT    = doc_data ->> 'selg';
-    doc_viitenr       TEXT    = doc_data ->> 'viitenr';
+    doc_viitenr       TEXT    = (doc_data ->> 'viitenr');
     doc_lapsid        INTEGER = doc_data ->> 'lapsid'; -- kui arve salvestatud lapse modulis
     doc_dok_id        INTEGER = doc_data ->> 'dokid'; -- kui mk salvestatud avansiaruanne alusel
     doc_kasusaaja_id  INTEGER = doc_data ->> 'kasusaaja_id'; -- дл модуля Hooldekodu
     doc_tyyp          TEXT    = doc_data ->> 'tehingu_tyyp'; -- если перенос сальдо из детского модуля
     doc_kreedit_makse INTEGER = doc_data ->> 'doc_kreedit_makse'; -- если перенос сальдо то ссылка на первый документ
+    doc_lisa_selg TEXT    = doc_data ->> 'lisa_selg';
 
     json_object       JSON;
     json_record       RECORD;
@@ -96,6 +97,11 @@ BEGIN
         RETURN 0;
 
     END IF;
+
+    if doc_viitenr is not null and len(doc_viitenr) > 0 then
+        -- уберем пробелы в витенумбере (Е. Тольмачева 14.12.2026
+        doc_viitenr=  regexp_replace(doc_viitenr, '[\s\u00A0]+', '', 'g');
+    end if;
 
 
     IF (doc_id IS NULL)
@@ -176,10 +182,12 @@ BEGIN
     THEN
         json_properties = jsonb_build_object('tehingu_tyyp', doc_tyyp, 'doc_kreedit_makse', doc_kreedit_makse);
     END IF;
+    -- doc_lisa_selg
+    if doc_lisa_selg is not null then
+        json_properties =  coalesce(json_properties, '{}'::jsonb) || jsonb_build_object('lisa_selg', doc_lisa_selg);
+    end if;
 
     -- вставка или апдейт docs.doc
-
-    raise notice 'sp_salvesta mk doc_id %',doc_id;
 
     IF doc_id IS NULL OR doc_id = 0
     THEN

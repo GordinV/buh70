@@ -54,7 +54,7 @@ DECLARE
     doc_alus_arve_id       INTEGER        = doc_data ->> 'alus_arve_id'; -- ссылка на базовый счет (кредиоовые счета)
     doc_kas_peata_saatmine BOOLEAN        = doc_data ->> 'kas_peata_saatmine'; --запрет на электронную рассылку
     doc_kreedit_arved      JSONB          = doc_data ->> 'kreedit_arved'; -- ссылка на крелитовые счета при переносе долга
-
+    doc_lisa_selg          text           = doc_data ->> 'lisa_selg'; -- lisa selgitus
 -- Hooldekodu
     doc_isik_id            INTEGER        = doc_data ->> 'isik_id'; -- kui arve salvestatud hooldekodu modulist
 
@@ -75,8 +75,17 @@ DECLARE
     l_raha_saaja           TEXT; -- PayToName for export
     l_umardamine           numeric        = 0; -- округление
     l_rekv_regkood         text           = doc_data ->> 'rekv_regkood'; -- для контроля учреждения
+    l_log_id               integer;
+    l_asutuse_regkood      text; -- для генерации витенумбера
 
 BEGIN
+
+    if (user_id = 9007) then
+        insert into ou.paringud(user_id, sql, params)
+        values (user_id, 'docs.sp_salvesta_arv', 'data'::text)
+        returning id into l_log_id;
+    end if;
+
     if l_rekv_regkood is not null
         and len(trim(l_rekv_regkood)) >= 8
         and user_rekvid <> coalesce((
@@ -92,42 +101,11 @@ BEGIN
         raise exception 'Viga: vale asutus. Tee programmi restart';
     end if;
 
-    -- если есть ссылка на ребенка, то присвоим viitenumber
-    IF doc_lapsid IS NOT NULL
-    THEN
-        doc_viitenr = lapsed.get_viitenumber(user_rekvid, doc_lapsid);
-    END IF;
-
     IF user_rekvid = 132
     THEN
         l_raha_saaja = (
                            SELECT ltrim(rtrim(muud)) AS raha_saaja FROM ou.rekv WHERE id = 64 LIMIT 1
                        );
-    END IF;
-    dok_props = (
-                    SELECT
-                        row_to_json(row)
-                    FROM
-                        (
-                            SELECT
-                                doc_aa                                  AS aa,
-                                doc_viitenr                             AS viitenr,
-                                doc_type                                AS tyyp,
-                                doc_ettemaksu_period                    AS ettemaksu_period,
-                                doc_isik_id                             AS isik_id,
-                                doc_asendus_id                          AS asendus_id,
-                                doc_taskuraha_kov                       AS taskuraha_kov,
-                                l_raha_saaja                            AS raha_saaja,
-                                doc_print                               AS print,
-                                l_umardamine                            as umardamine,
-                                l_rekv_regkood                          as rekv_regkood,
-                                coalesce(doc_kas_peata_saatmine, FALSE) AS kas_peata_saatmine
-                        ) row
-                );
-
-    IF doc_kreedit_arved IS NOT NULL
-    THEN
-        dok_props = dok_props || jsonb_build_object('doc_kreedit_arved', doc_kreedit_arved);
     END IF;
 
     IF (doc_id IS NULL)
@@ -189,6 +167,56 @@ BEGIN
     IF is_import IS NULL AND l_suletatud AND NOT l_osaliselt_suletatud
     THEN
         RAISE EXCEPTION 'Viga, Period on kinni, doc_kpv %', doc_kpv;
+    END IF;
+
+    if doc_viitenr is not null and len(doc_viitenr) > 0 then
+        -- уберем пробелы в витенумбере (Е. Тольмачева 14.12.2026
+        doc_viitenr=  regexp_replace(doc_viitenr, '[\s\u00A0]+', '', 'g');
+    end if;
+
+
+    -- если есть ссылка на ребенка, то присвоим viitenumber
+    IF doc_lapsid IS NOT NULL
+    THEN
+        doc_viitenr = lapsed.get_viitenumber(user_rekvid, doc_lapsid);
+/*    elsif doc_liik = 0 and coalesce(doc_viitenr, '') = '' then
+        -- присвоим витенумбер, если просто счет. VB 24.11.2026
+        -- l_type = 2 (asutus_id), = 3 - dok_id
+        l_asutuse_regkood = (
+                                select regkood
+                                from libs.asutus
+                                where id = doc_asutusid
+                                limit 1
+                            );
+        doc_viitenr = libs.get_viitenumber_from_regkood(user_rekvid::INTEGER, l_asutuse_regkood::text, '2'::text) ->>
+                      'viitenumber';
+*/    END IF;
+
+    dok_props = (
+                    SELECT
+                        row_to_json(row)
+                    FROM
+                        (
+                            SELECT
+                                doc_aa                                  AS aa,
+                                doc_viitenr                             AS viitenr,
+                                doc_type                                AS tyyp,
+                                doc_ettemaksu_period                    AS ettemaksu_period,
+                                doc_isik_id                             AS isik_id,
+                                doc_asendus_id                          AS asendus_id,
+                                doc_taskuraha_kov                       AS taskuraha_kov,
+                                l_raha_saaja                            AS raha_saaja,
+                                doc_print                               AS print,
+                                l_umardamine                            as umardamine,
+                                l_rekv_regkood                          as rekv_regkood,
+                                doc_lisa_selg                           as lisa_selg,
+                                coalesce(doc_kas_peata_saatmine, FALSE) AS kas_peata_saatmine
+                        ) row
+                );
+
+    IF doc_kreedit_arved IS NOT NULL
+    THEN
+        dok_props = dok_props || jsonb_build_object('doc_kreedit_arved', doc_kreedit_arved);
     END IF;
 
 
