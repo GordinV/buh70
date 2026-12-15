@@ -31,6 +31,13 @@ DECLARE
     l_kood            text;
     l_log_id          integer;
     l_log_changes     jsonb   = '[]'::jsonb;
+    l_doc_summa       numeric(14, 4);
+    l_doc_kbmta       numeric(14, 4);
+    l_sum_before_vat  numeric(14, 4);
+    l_kbmta           numeric(14, 4);
+    l_kogus           numeric(14, 4);
+    l_soodus          numeric(14, 4);
+    l_num_text        text;
 
 BEGIN
     error_code = 0;
@@ -148,8 +155,59 @@ BEGIN
 
                 l_json_details = l_doc -> 'gridData';
 
+                -- суммы шапки для исключения кредитовых счетов из пересчета скидки
+                l_num_text = btrim(coalesce(l_doc ->> 'summa', ''));
+                l_doc_summa = CASE
+                                  WHEN l_num_text ~ '^-?\d+(\.\d+)?$'
+                                      THEN l_num_text::numeric(14, 4)
+                                  ELSE 0
+                              END;
+
+                l_num_text = btrim(coalesce(l_doc ->> 'kbmta', ''));
+                l_doc_kbmta = CASE
+                                  WHEN l_num_text ~ '^-?\d+(\.\d+)?$'
+                                      THEN l_num_text::numeric(14, 4)
+                                  ELSE 0
+                              END;
+
                 FOR v_arv_details IN SELECT arv_rea FROM jsonb_array_elements(l_json_details) AS arv_rea
                     loop
+                        -- учет скидки по строке из sum_before_vat (e-arve XML), только для дебетовых счетов и положительной скидки
+                        l_sum_before_vat = null;
+                        l_kbmta = 0;
+                        l_kogus = 1;
+                        l_soodus = 0;
+
+                        l_num_text = btrim(coalesce(v_arv_details.arv_rea ->> 'sum_before_vat', ''));
+                        IF l_num_text ~ '^-?\d+(\.\d+)?$' THEN
+                            l_sum_before_vat = l_num_text::numeric(14, 4);
+                        END IF;
+
+                        l_num_text = btrim(coalesce(v_arv_details.arv_rea ->> 'kbmta', ''));
+                        IF l_num_text ~ '^-?\d+(\.\d+)?$' THEN
+                            l_kbmta = l_num_text::numeric(14, 4);
+                        END IF;
+
+                        l_num_text = btrim(coalesce(v_arv_details.arv_rea ->> 'kogus', ''));
+                        IF l_num_text ~ '^-?\d+(\.\d+)?$' THEN
+                            l_kogus = l_num_text::numeric(14, 4);
+                        END IF;
+
+                        IF coalesce(l_doc_summa, 0) >= 0
+                            AND coalesce(l_doc_kbmta, 0) >= 0
+                            AND l_sum_before_vat IS NOT NULL
+                            AND l_sum_before_vat >= 0
+                            AND l_kogus > 0
+                            AND l_kbmta > l_sum_before_vat THEN
+                            l_soodus = round(l_kbmta - l_sum_before_vat, 4);
+
+                            v_arv_details.arv_rea = v_arv_details.arv_rea::jsonb || jsonb_build_object(
+                                    'soodus', l_soodus,
+                                    'kbmta', l_sum_before_vat,
+                                    'hind', round(l_sum_before_vat / l_kogus, 4)
+                            );
+                        END IF;
+
                         IF v_arv_details.arv_rea -> 'Accounting' -> 'JournalEntry' IS NOT NULL
                             AND jsonb_typeof(v_arv_details.arv_rea -> 'Accounting' -> 'JournalEntry') = 'array' THEN
                             FOR v_arv_journal in SELECT

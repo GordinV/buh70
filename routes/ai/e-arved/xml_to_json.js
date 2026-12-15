@@ -24,6 +24,57 @@ function toArray(val) {
 }
 
 /**
+ * Парсит числовое значение из XML-поля (число, строка или xml2js-узел с атрибутами { _: '63.4' })
+ * @param {*} val
+ * @returns {number|null}
+ */
+function parseXmlNumber(val) {
+    if (val === null || val === undefined || typeof val === 'boolean') {
+        return null;
+    }
+    let raw = val;
+    if (typeof raw === 'object') {
+        if (Array.isArray(raw) || raw._ === undefined || raw._ === null) {
+            return null;
+        }
+        raw = raw._;
+    }
+    if (typeof raw === 'number') {
+        return Number.isFinite(raw) ? raw : null;
+    }
+    const str = String(raw).trim();
+    if (str === '') {
+        return null;
+    }
+    const num = Number(str);
+    return Number.isFinite(num) ? num : null;
+}
+
+/**
+ * Суммирует числовое поле по массиву (или одиночному объекту) XML-узлов с округлением до 6 знаков
+ * @param {*} entries
+ * @param {string} fieldName
+ * @returns {number|null}
+ */
+function sumXmlField(entries, fieldName) {
+    const list = toArray(entries);
+    let total = 0;
+    let hasValue = false;
+    for (let i = 0; i < list.length; i++) {
+        const entry = list[i];
+        if (!entry || typeof entry !== 'object') {
+            continue;
+        }
+        const num = parseXmlNumber(entry[fieldName]);
+        if (num !== null) {
+            total += num;
+            hasValue = true;
+        }
+    }
+    return hasValue ? Number(total.toFixed(6)) : null;
+}
+
+/**
  * Классифицирует код затрат CostObjective
  * @param {string|Object} val
  * @returns {'kood1'|'kood2'|'kood5'|'tp'|'objekt'|null}
@@ -112,40 +163,47 @@ function convertInvoiceItem(item, options) {
 
     const description = item && item.Description ? String(item.Description) : '';
 
-    let kogus = 1;
-    if (item && item.ItemAmount !== undefined && item.ItemAmount !== '') {
-        kogus = Number(item.ItemAmount);
+    const parsedAmount = parseXmlNumber(item && item.ItemAmount);
+    const kogus = parsedAmount !== null ? parsedAmount : 1;
+
+    const itemVatEntries = item && item.VAT ? toArray(item.VAT) : [];
+    const parsedKbm = sumXmlField(itemVatEntries, 'VATSum');
+    const kbm = parsedKbm !== null ? parsedKbm : 0;
+    const sumBeforeVat = sumXmlField(itemVatEntries, 'SumBeforeVAT');
+
+    let km = '';
+    for (let i = 0; i < itemVatEntries.length; i++) {
+        const v = itemVatEntries[i];
+        if (v && v.VATRate !== undefined && v.VATRate !== null) {
+            const rawRate = typeof v.VATRate === 'object' ? v.VATRate._ : v.VATRate;
+            if (rawRate !== undefined && rawRate !== null && String(rawRate).trim() !== '') {
+                km = String(rawRate).trim();
+                break;
+            }
+        }
     }
 
+    const parsedItemSum = parseXmlNumber(item && item.ItemSum);
+    const parsedItemPrice = parseXmlNumber(item && item.ItemPrice);
+
     let kbmta = 0;
-    if (item && item.ItemSum !== undefined && item.ItemSum !== '') {
-        kbmta = Number(item.ItemSum);
-    } else if (item && item.VAT && item.VAT.SumBeforeVAT !== undefined && item.VAT.SumBeforeVAT !== '') {
-        kbmta = Number(item.VAT.SumBeforeVAT);
+    if (parsedItemSum !== null) {
+        kbmta = parsedItemSum;
+    } else if (parsedItemPrice !== null) {
+        kbmta = Number((parsedItemPrice * kogus).toFixed(4));
+    } else if (sumBeforeVat !== null) {
+        kbmta = sumBeforeVat;
     }
 
     let hind = kbmta;
-    if (item && item.ItemPrice !== undefined && item.ItemPrice !== '') {
-        hind = Number(item.ItemPrice);
+    if (parsedItemPrice !== null) {
+        hind = parsedItemPrice;
     } else if (kogus !== 0) {
         hind = kbmta / kogus;
     }
 
-    let kbm = 0;
-    let km = '';
-    if (item && item.VAT) {
-        if (item.VAT.VATSum !== undefined) {
-            kbm = Number(item.VAT.VATSum);
-        }
-        if (item.VAT.VATRate !== undefined) {
-            km = String(item.VAT.VATRate);
-        }
-    }
-
-    let summa = 0;
-    if (item && item.ItemTotal !== undefined) {
-        summa = Number(item.ItemTotal);
-    }
+    const parsedItemTotal = parseXmlNumber(item && item.ItemTotal);
+    const summa = parsedItemTotal !== null ? parsedItemTotal : 0;
 
     // Сохраняем оригинальные массивы Accounting.CostObjective, Accounting.JournalEntry и item.CostObjective
     const journalEntries = (item && item.Accounting && item.Accounting.JournalEntry)
@@ -244,6 +302,7 @@ function convertInvoiceItem(item, options) {
         id: 0,
         kbm: kbm,
         kbmta: kbmta,
+        sum_before_vat: sumBeforeVat,
         km: km,
         kogus: kogus,
         konto: konto,
@@ -479,22 +538,43 @@ function convertInvoice(invoice, options) {
 
     // Суммы счета
     const sumGroup = invoice && invoice.InvoiceSumGroup ? invoice.InvoiceSumGroup : {};
+    const vatEntries = sumGroup.VAT ? toArray(sumGroup.VAT) : [];
+
+    const parsedInvoiceSum = parseXmlNumber(sumGroup.InvoiceSum);
     let kbmta = 0;
-    if (sumGroup.InvoiceSum !== undefined) {
-        kbmta = Number(sumGroup.InvoiceSum);
-    } else if (sumGroup.VAT && sumGroup.VAT.SumBeforeVAT !== undefined) {
-        kbmta = Number(sumGroup.VAT.SumBeforeVAT);
+    if (parsedInvoiceSum !== null) {
+        kbmta = parsedInvoiceSum;
+    } else {
+        const sumBeforeVatTotal = sumXmlField(vatEntries, 'SumBeforeVAT');
+        if (sumBeforeVatTotal !== null) {
+            kbmta = sumBeforeVatTotal;
+        }
     }
 
-    let kbm = 0;
-    if (sumGroup.VAT && sumGroup.VAT.VATSum !== undefined) {
-        kbm = Number(sumGroup.VAT.VATSum);
+    const vatSumTotal = sumXmlField(vatEntries, 'VATSum');
+    let kbm = vatSumTotal !== null ? vatSumTotal : 0;
+
+    if (vatSumTotal === null || kbm === 0) {
+        const sumExtensions = toArray(sumGroup.Extension);
+        for (let i = 0; i < sumExtensions.length; i++) {
+            const ext = sumExtensions[i];
+            if (!ext) continue;
+            const extId = String(ext.extensionId || ext.id || '').trim();
+            if (extId === 'TotalVATSum') {
+                const rawVal = ext.InformationContent !== undefined && ext.InformationContent !== null
+                    ? ext.InformationContent
+                    : ext._;
+                const num = parseXmlNumber(rawVal);
+                if (num !== null) {
+                    kbm = num;
+                    break;
+                }
+            }
+        }
     }
 
-    let summa = 0;
-    if (sumGroup.TotalSum !== undefined) {
-        summa = Number(sumGroup.TotalSum);
-    }
+    const parsedTotalSum = parseXmlNumber(sumGroup.TotalSum);
+    const summa = parsedTotalSum !== null ? parsedTotalSum : 0;
 
     // Строки счета
     const itemEntries = extractItemEntries(invoice);
@@ -768,6 +848,8 @@ module.exports.extractInvoicesFromParsed = extractInvoicesFromParsed;
 module.exports.extractItemEntries = extractItemEntries;
 module.exports.extractBpm = extractBpm;
 module.exports.findChild = findChild;
+module.exports.parseXmlNumber = parseXmlNumber;
+module.exports.sumXmlField = sumXmlField;
 module.exports.DEFAULT_INPUT_FILE = DEFAULT_INPUT_FILE;
 module.exports.DEFAULT_OUTPUT_FILE = DEFAULT_OUTPUT_FILE;
 module.exports.DEFAULT_REKVID = DEFAULT_REKVID;

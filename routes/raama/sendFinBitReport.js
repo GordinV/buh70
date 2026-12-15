@@ -23,6 +23,26 @@ function escapeHtml(text) {
         .replace(/'/g, '&#039;');
 }
 
+var SOODUS_NOTICE_TEXT = 'NB! Märgitud arvetel on tuvastatud soodustus (allahindlus), mis on kajastatud arve ridade hindades.';
+
+/**
+ * Возвращает положительную сумму скидки, округленную до 2 знаков, или 0
+ * (отрицательные значения и микро-остатки < 0.005 игнорируются)
+ */
+function getInvoiceSoodus(inv) {
+    var num = Number(inv && inv.soodus);
+    if (!isFinite(num) || num <= 0) return 0;
+    var rounded = Math.round(num * 100) / 100;
+    return rounded > 0 ? rounded : 0;
+}
+
+/**
+ * Форматирование денежной суммы в EUR с 2 знаками после запятой
+ */
+function formatEur(amount) {
+    return Number(amount).toFixed(2) + ' EUR';
+}
+
 /**
  * Форматирование текстового тела письма
  */
@@ -34,13 +54,23 @@ function formatInvoiceEmailText(invoices) {
     if (!invoices || invoices.length === 0) {
         body += 'Arveid ei leitud.\n';
     } else {
+        var hasAnySoodus = false;
         invoices.forEach(function(inv, index) {
             var nr = (inv && inv.number) ? inv.number : '-';
             var agent = (inv && inv.kontr_agent) ? inv.kontr_agent : '-';
             var asutus = (inv && inv.asutus) ? inv.asutus : '-';
-            body += (index + 1) + '. Arve nr: ' + nr + ' | Hankija: ' + agent + ' | Asutus: ' + asutus + '\n';
+            var soodusNum = getInvoiceSoodus(inv);
+            var line = (index + 1) + '. Arve nr: ' + nr + ' | Hankija: ' + agent + ' | Asutus: ' + asutus;
+            if (soodusNum > 0) {
+                hasAnySoodus = true;
+                line += ' | Soodustus: ' + formatEur(soodusNum);
+            }
+            body += line + '\n';
         });
         body += '\nKokku: ' + invoices.length + ' arve(t).\n';
+        if (hasAnySoodus) {
+            body += '\n' + SOODUS_NOTICE_TEXT + '\n';
+        }
     }
 
     body += '\nLugupidamisega,\nBuh70';
@@ -52,6 +82,9 @@ function formatInvoiceEmailText(invoices) {
  */
 function formatInvoiceEmailHtml(invoices) {
     var list = Array.isArray(invoices) ? invoices : [];
+    var hasAnySoodus = list.some(function(inv) {
+        return getInvoiceSoodus(inv) > 0;
+    });
     var rowsHtml = '';
 
     if (list.length === 0) {
@@ -61,14 +94,30 @@ function formatInvoiceEmailHtml(invoices) {
             var nr = escapeHtml((inv && inv.number) ? inv.number : '-');
             var agent = escapeHtml((inv && inv.kontr_agent) ? inv.kontr_agent : '-');
             var asutus = escapeHtml((inv && inv.asutus) ? inv.asutus : '-');
+            var soodusColHtml = '';
+            if (hasAnySoodus) {
+                var soodusNum = getInvoiceSoodus(inv);
+                var soodusVal = soodusNum > 0
+                    ? escapeHtml(formatEur(soodusNum))
+                    : '-';
+                soodusColHtml = '<td style="border: 1px solid #ddd; padding: 8px; text-align: right;">' + soodusVal + '</td>';
+            }
             return '<tr>' +
                 '<td style="border: 1px solid #ddd; padding: 8px; text-align: center;">' + (idx + 1) + '</td>' +
                 '<td style="border: 1px solid #ddd; padding: 8px;">' + nr + '</td>' +
                 '<td style="border: 1px solid #ddd; padding: 8px;">' + agent + '</td>' +
                 '<td style="border: 1px solid #ddd; padding: 8px;">' + asutus + '</td>' +
+                soodusColHtml +
             '</tr>';
         }).join('\n');
     }
+
+    var soodusHeaderHtml = hasAnySoodus
+        ? '                <th style="border: 1px solid #ddd; padding: 8px; text-align: right;">Soodustus</th>\n'
+        : '';
+    var soodusNoticeHtml = hasAnySoodus
+        ? '    <p style="margin: 12px 0; padding: 10px 12px; background-color: #fff8e1; border-left: 4px solid #f0ad4e; color: #5c4300;">' + escapeHtml(SOODUS_NOTICE_TEXT) + '</p>\n'
+        : '';
 
     return '<!DOCTYPE html>\n' +
 '<html>\n' +
@@ -85,6 +134,7 @@ function formatInvoiceEmailHtml(invoices) {
 '                <th style="border: 1px solid #ddd; padding: 8px; text-align: left;">Arve number</th>\n' +
 '                <th style="border: 1px solid #ddd; padding: 8px; text-align: left;">Hankija</th>\n' +
 '                <th style="border: 1px solid #ddd; padding: 8px; text-align: left;">Asutus</th>\n' +
+soodusHeaderHtml +
 '            </tr>\n' +
 '        </thead>\n' +
 '        <tbody>\n' +
@@ -92,6 +142,7 @@ function formatInvoiceEmailHtml(invoices) {
 '        </tbody>\n' +
 '    </table>\n' +
 '    <p>Kokku imporditud: <strong>' + list.length + '</strong> arve(t).</p>\n' +
+soodusNoticeHtml +
 '    <p style="margin-top: 20px; color: #555;">\n' +
 '        Lugupidamisega,<br>\n' +
 '        <strong>Buh70</strong>\n' +
@@ -947,6 +998,8 @@ exports.escapeHtml = escapeHtml;
 exports.sendFinBitReportNotifications = sendFinBitReportNotifications;
 exports.formatInvoiceEmailText = formatInvoiceEmailText;
 exports.formatInvoiceEmailHtml = formatInvoiceEmailHtml;
+exports.getInvoiceSoodus = getInvoiceSoodus;
+exports.formatEur = formatEur;
 exports.createLog = createLog;
 exports.endLog = endLog;
 exports.endReport = endReport;

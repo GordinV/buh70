@@ -56,6 +56,106 @@ describe('sendFinBitReport unit tests', () => {
             expect(html).toContain('3307 &amp; 1');
             expect(html).toContain('&quot;AVILON&quot; AUTO');
             expect(html).toContain('Kokku imporditud: <strong>1</strong> arve(t).');
+            expect(html).not.toContain('Soodustus');
+            expect(html).not.toContain('NB! Märgitud arvetel on tuvastatud soodustus');
+        });
+
+        test('formatInvoiceEmailText omits discount info when soodus is 0 or missing', () => {
+            const invoices = [
+                { asutus: 'LINNAKANTSELEI TEST', number: '3307', kontr_agent: 'AVILON AUTO', soodus: 0 },
+                { asutus: 'LINNAKANTSELEI TEST', number: '3308', kontr_agent: 'Infotark AS' }
+            ];
+
+            const text = sendFinBitReport.formatInvoiceEmailText(invoices);
+            expect(text).not.toContain('Soodustus:');
+            expect(text).not.toContain('NB! Märgitud arvetel on tuvastatud soodustus');
+        });
+
+        test('formatInvoiceEmailText renders soodus and notice when invoice has soodus=3.33', () => {
+            const invoices = [
+                { asutus: 'LINNAKANTSELEI TEST', number: '3307', kontr_agent: 'AVILON AUTO', soodus: 3.33 },
+                { asutus: 'LINNAKANTSELEI TEST', number: '10526995', kontr_agent: 'Infotark AS', soodus: 0 }
+            ];
+
+            const text = sendFinBitReport.formatInvoiceEmailText(invoices);
+            expect(text).toContain('1. Arve nr: 3307 | Hankija: AVILON AUTO | Asutus: LINNAKANTSELEI TEST | Soodustus: 3.33 EUR');
+            expect(text).toContain('2. Arve nr: 10526995 | Hankija: Infotark AS | Asutus: LINNAKANTSELEI TEST\n');
+            expect(text).toContain('NB! Märgitud arvetel on tuvastatud soodustus (allahindlus), mis on kajastatud arve ridade hindades.');
+        });
+
+        test('formatInvoiceEmailHtml omits Soodustus column and notice when all soodus are 0', () => {
+            const invoices = [
+                { asutus: 'LINNAKANTSELEI TEST', number: '3307', kontr_agent: 'AVILON AUTO', soodus: 0 }
+            ];
+
+            const html = sendFinBitReport.formatInvoiceEmailHtml(invoices);
+            expect(html).not.toContain('>Soodustus<');
+            expect(html).not.toContain('NB! Märgitud arvetel on tuvastatud soodustus');
+        });
+
+        test('formatInvoiceEmailHtml adds Soodustus column and notice when invoice has soodus=3.33', () => {
+            const invoices = [
+                { asutus: 'LINNAKANTSELEI TEST', number: '3307', kontr_agent: 'AVILON AUTO', soodus: 3.33 },
+                { asutus: 'LINNAKANTSELEI TEST', number: '10526995', kontr_agent: 'Infotark AS', soodus: 0 }
+            ];
+
+            const html = sendFinBitReport.formatInvoiceEmailHtml(invoices);
+            expect(html).toContain('>Soodustus</th>');
+            expect(html).toContain('>3.33 EUR</td>');
+            expect(html).toContain('>-</td>');
+            expect(html).toContain('NB! Märgitud arvetel on tuvastatud soodustus (allahindlus), mis on kajastatud arve ridade hindades.');
+        });
+
+        test('getInvoiceSoodus and formatEur handle positive, zero, negative and micro values', () => {
+            expect(sendFinBitReport.getInvoiceSoodus({ soodus: 3.334 })).toBe(3.33);
+            expect(sendFinBitReport.getInvoiceSoodus({ soodus: '12.5' })).toBe(12.5);
+            expect(sendFinBitReport.getInvoiceSoodus({ soodus: 0 })).toBe(0);
+            expect(sendFinBitReport.getInvoiceSoodus({ soodus: -5.25 })).toBe(0);
+            expect(sendFinBitReport.getInvoiceSoodus({ soodus: 0.004 })).toBe(0);
+            expect(sendFinBitReport.getInvoiceSoodus({ soodus: 0.0049 })).toBe(0);
+            expect(sendFinBitReport.getInvoiceSoodus({ soodus: 'invalid' })).toBe(0);
+            expect(sendFinBitReport.getInvoiceSoodus(null)).toBe(0);
+
+            expect(sendFinBitReport.formatEur(3.33)).toBe('3.33 EUR');
+            expect(sendFinBitReport.formatEur(5)).toBe('5.00 EUR');
+        });
+
+        test('formatInvoiceEmailText and Html ignore negative soodus (credit notes) and micro-residuals < 0.005', () => {
+            const invoices = [
+                { asutus: 'LINNAKANTSELEI TEST', number: 'CR-1', kontr_agent: 'AVILON AUTO', soodus: -10.5 },
+                { asutus: 'LINNAKANTSELEI TEST', number: 'MICRO-1', kontr_agent: 'Infotark AS', soodus: 0.004 },
+                { asutus: 'LINNAKANTSELEI TEST', number: 'ZERO-1', kontr_agent: 'OÜ Test', soodus: 0 }
+            ];
+
+            const text = sendFinBitReport.formatInvoiceEmailText(invoices);
+            expect(text).not.toContain('Soodustus:');
+            expect(text).not.toContain('NB! Märgitud arvetel on tuvastatud soodustus');
+
+            const html = sendFinBitReport.formatInvoiceEmailHtml(invoices);
+            expect(html).not.toContain('>Soodustus</th>');
+            expect(html).not.toContain('NB! Märgitud arvetel on tuvastatud soodustus');
+        });
+
+        test('formatInvoiceEmailText and Html render only positive soodus in mixed invoice list', () => {
+            const invoices = [
+                { asutus: 'LINNAKANTSELEI TEST', number: 'POS-1', kontr_agent: 'AVILON AUTO', soodus: 4.5 },
+                { asutus: 'LINNAKANTSELEI TEST', number: 'CR-2', kontr_agent: 'Infotark AS', soodus: -2.75 },
+                { asutus: 'LINNAKANTSELEI TEST', number: 'MICRO-2', kontr_agent: 'OÜ Test', soodus: 0.004 }
+            ];
+
+            const text = sendFinBitReport.formatInvoiceEmailText(invoices);
+            expect(text).toContain('1. Arve nr: POS-1 | Hankija: AVILON AUTO | Asutus: LINNAKANTSELEI TEST | Soodustus: 4.50 EUR');
+            expect(text).toContain('2. Arve nr: CR-2 | Hankija: Infotark AS | Asutus: LINNAKANTSELEI TEST\n');
+            expect(text).toContain('3. Arve nr: MICRO-2 | Hankija: OÜ Test | Asutus: LINNAKANTSELEI TEST\n');
+            expect(text).not.toContain('-2.75');
+            expect(text).toContain('NB! Märgitud arvetel on tuvastatud soodustus');
+
+            const html = sendFinBitReport.formatInvoiceEmailHtml(invoices);
+            expect(html).toContain('>Soodustus</th>');
+            expect(html).toContain('>4.50 EUR</td>');
+            expect(html).not.toContain('-2.75');
+            expect(html).not.toContain('0.00 EUR');
+            expect(html).toContain('>-</td>');
         });
     });
 

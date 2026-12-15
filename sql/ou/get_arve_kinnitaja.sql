@@ -49,6 +49,7 @@ WITH
             ltrim(rtrim(d.bpm -> 'omniva' -> -1 ->> 'isik'))::text AS raamatupidaja,
             ltrim(rtrim(a.number))                                AS number,
             ltrim(rtrim(k.nimetus))                               AS kontr_agent,
+            coalesce(a1_agg.soodus, 0)::numeric(14, 2)            AS soodus,
             ld.user_id                                            AS log_user_id
         FROM
             target_doc_ids tdi
@@ -56,13 +57,20 @@ WITH
             INNER JOIN docs.arv a ON a.parentid = d.id
             INNER JOIN libs.asutus k ON k.id = a.asutusid
             CROSS JOIN log_data ld
+            LEFT JOIN LATERAL (
+                SELECT
+                    coalesce(sum(CASE WHEN a1.soodus > 0 THEN a1.soodus ELSE 0 END), 0)::numeric(14, 2) AS soodus
+                FROM docs.arv1 a1
+                WHERE a1.parentid = a.id
+            ) a1_agg ON TRUE
     )
 SELECT
     jsonb_agg(
         jsonb_build_object(
             'number', arved.number,
             'kontr_agent', arved.kontr_agent,
-            'asutus', ltrim(rtrim(r.nimetus))
+            'asutus', ltrim(rtrim(r.nimetus)),
+            'soodus', arved.soodus
         )
     ) AS arved,
     -- Приоритет email: 1) бухгалтер из BPM, 2) пользователь запустивший импорт, 3) робот учреждения, 4) учреждение, 5) дефолтный email
@@ -139,7 +147,7 @@ GROUP BY
 
 $BODY$
     LANGUAGE SQL
-    VOLATILE
+    STABLE
     COST 100;
 
 GRANT EXECUTE ON FUNCTION docs.get_arve_kinnitaja(INTEGER) TO dbadmin;

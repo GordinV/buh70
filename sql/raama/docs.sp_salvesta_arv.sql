@@ -461,7 +461,10 @@ BEGIN
                     json_record.km = '0';
                 END IF;
 
-                IF NOT l_osaliselt_suletatud and coalesce(json_record.hind, 0) <> 0
+                IF NOT l_osaliselt_suletatud
+                   and (coalesce(json_record.hind, 0) <> 0
+                        OR coalesce(json_record.soodus, 0) <> 0
+                        OR coalesce(json_record.soodustus, 0) <> 0)
                 THEN
 
                     INSERT INTO
