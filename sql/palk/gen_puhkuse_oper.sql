@@ -112,7 +112,12 @@ BEGIN
         p.kpv2,
         p.kpv1,
         (p.properties ->> 'avg_paeva_summa')::numeric                                as avg_paeva_summa,
-        coalesce((p.properties ->> 'arvestatud_paevad')::numeric, p.paevad)::numeric as arvestatud_paevad,
+        case
+            when coalesce(up.uhendatud_paevad, 0) > 0 then up.uhendatud_paevad
+            else coalesce((p.properties ->> 'arvestatud_paevad')::numeric, p.paevad)::numeric
+        end                                                                          as arvestatud_paevad,
+        coalesce(up.uhendatud_paevad, 0)::numeric                                    as uhendatud_paevad,
+        coalesce(up.uhendatud_tunnid, 0)::numeric                                    as uhendatud_tunnid,
         coalesce((p.properties ->> 'palk_oper_id')::integer, 0)::integer             as palk_oper_id,
         p.puudumiste_liik,
         p.tyyp,
@@ -132,6 +137,13 @@ BEGIN
             inner join      palk.tooleping           t on p.lepingid = t.id
             inner join      libs.asutus              a on a.id = t.parentid
             left outer join palk.com_puudumiste_tyyp pt on pt.liik = p.puudumiste_liik and pt.id = p.tyyp
+            left join lateral palk.get_uhendatud_paevad(
+                case
+                    when nullif(btrim(p.properties ->> 'uhendatud_pudumised'), '') is not null
+                        then (p.properties ->> 'uhendatud_pudumised')::jsonb
+                    else '[]'::jsonb
+                end
+            )                                        up on true
     where
         p.id = l_puudumise_id;
 
@@ -222,7 +234,9 @@ BEGIN
                                                          'isik_id', v_puudumine.isik_id,
                                                          'puudumine_id', l_puudumise_id,
                                                          'pohi_leping_id', l_pohi_leping_id,
-                                                         'kokkulepe_summa', l_kokkuleppe_summa
+                                                         'kokkulepe_summa', l_kokkuleppe_summa,
+                                                         'uhendatud_tunnid', v_puudumine.uhendatud_tunnid,
+                                                         'uhendatud_paevad', v_puudumine.uhendatud_paevad
                                                                            ):: JSON) a
                                              where
                                                   l_algorithm is null
@@ -485,19 +499,23 @@ BEGIN
             END IF;
 
             -- рассчитаем запись отсутствия для данного договора
-            select
-                coalesce((p.properties ->> 'arvestatud_paevad')::numeric, p.paevad)::numeric as arvestatud_paevad
-            into l_arv_paevad_perioodis
-            from
-                palk.puudumine p
-            where
-                  p.lepingid = v_kesk_palk.leping_id
-              and p.puudumiste_liik = v_puudumine.puudumiste_liik
-              and p.tyyp = v_puudumine.tyyp
-              and p.kpv1 = v_puudumine.kpv1
-              and p.kpv2 = v_puudumine.kpv2
-              and p.status <> 'deleted'
-            limit 1;
+            if coalesce(v_puudumine.uhendatud_paevad, 0) > 0 then
+                l_arv_paevad_perioodis = v_puudumine.uhendatud_paevad;
+            else
+                select
+                    coalesce((p.properties ->> 'arvestatud_paevad')::numeric, p.paevad)::numeric as arvestatud_paevad
+                into l_arv_paevad_perioodis
+                from
+                    palk.puudumine p
+                where
+                      p.lepingid = v_kesk_palk.leping_id
+                  and p.puudumiste_liik = v_puudumine.puudumiste_liik
+                  and p.tyyp = v_puudumine.tyyp
+                  and p.kpv1 = v_puudumine.kpv1
+                  and p.kpv2 = v_puudumine.kpv2
+                  and p.status <> 'deleted'
+                limit 1;
+            end if;
 
             -- получим сумму отпускных
             l_summa = l_avg_paeva_summa * l_arv_paevad_perioodis;
@@ -549,6 +567,11 @@ BEGIN
                 l_kas_ettemaks = false;
                 l_kpv = l_kohustuse_alg_paev;
                 l_summa = v_kesk_palk.puhkuse_summa;
+            end if;
+
+            -- если отсутствия объединены в свод, начисляем одной операцией по сумме из calc_avg_income_vacation
+            if coalesce(v_puudumine.uhendatud_paevad, 0) > 0 then
+                l_periods = 1;
             end if;
 
             FOR i IN 1..l_periods
@@ -676,6 +699,12 @@ BEGIN
 
                     -- Koolitused, расчет в часах
                     if v_kesk_palk.algorithm = 'Arveldus (Tunnid)' then
+                        l_summa = v_kesk_palk.puhkuse_summa;
+                    end if;
+
+                    -- для объединённых отсутствий используем итоговые дни и сумму из calc_avg_income_vacation
+                    if coalesce(v_puudumine.uhendatud_paevad, 0) > 0 then
+                        l_arv_paevad_perioodis = v_puudumine.uhendatud_paevad;
                         l_summa = v_kesk_palk.puhkuse_summa;
                     end if;
 
@@ -882,8 +911,10 @@ BEGIN
                                 l_params_kpv1 = (params ->> 'kpv1')::date;
                                 l_params_kpv2 = (params ->> 'kpv2')::date;
                             end if;
-                            l_full_arvestuse_data =
-                                    l_full_arvestuse_data || coalesce(v_kesk_palk.data -> 'lisa', '[]'::jsonb);
+                            if i = 1 then
+                                l_full_arvestuse_data =
+                                        l_full_arvestuse_data || coalesce(v_kesk_palk.data -> 'lisa', '[]'::jsonb);
+                            end if;
 
                             -- сохраним ссылку на операцию
                             if l_pohi_dok_id is not null and not kas_arvestus_salvestatud /*and exists

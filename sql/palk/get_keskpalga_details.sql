@@ -229,8 +229,11 @@ BEGIN
                                  (elem ->> 'muud_puudumised')::numeric                as muud_puudumised
 
                              FROM
-                                 json_data,
-                                 jsonb_array_elements(json_data.data) as elem
+                                 (
+                                     SELECT DISTINCT elem
+                                     FROM json_data,
+                                          jsonb_array_elements(json_data.data) AS elem
+                                 ) src
                          ),
             puudumise_paevad as (
                              with
