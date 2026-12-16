@@ -52,6 +52,7 @@ DECLARE
     doc_tululiik           TEXT    = doc_data ->> 'tululiik';
     doc_muud               TEXT    = doc_data ->> 'muud';
     kas_arvesta_saldo      BOOLEAN = doc_data ->> 'kas_arvesta_saldo';
+    kas_kontrollida_period BOOLEAN = doc_data ->> 'kas_kontrollida_period';
     doc_maksekpv_text      TEXT    = CASE
                                          WHEN (trim(doc_data ->> 'maksekpv')::TEXT)::TEXT = '' THEN null::TEXT
                                          ELSE ((doc_data ->> 'maksekpv')::TEXT) END;
@@ -63,7 +64,7 @@ DECLARE
     doc_ettemaksu_oper_ids jsonb   = doc_data -> 'ettemaksu_oper_ids';
     doc_alus_oper_ids      jsonb   = doc_data -> 'alus_oper_ids';
     doc_kas_eri_arvestus   boolean = doc_data ->> 'kas_eri_arvestus'; -- для разделения расчета налогов
-    l_parallel_lausend     integer;
+    doc_lisa_selg          text    = doc_data ->> 'lisa_selg';
     new_history            JSONB;
     docs                   INTEGER[];
     l_params               JSON;
@@ -75,7 +76,8 @@ DECLARE
     l_leping_ids           INTEGER[];
     l_lib_ids              INTEGER[]; -- для перерасчета налогов
     l_lib_id               INTEGER;
-
+    l_taabel_id            integer; -- ссылка на табель, если такая есть
+    l_umb_kpv              date; -- дата перерасчета
 BEGIN
 
     SELECT
@@ -121,9 +123,13 @@ BEGIN
     end if;
 
     if empty(doc_tunnus) and user_rekvid in (
-                                                select id
-                                                from ou.rekv
-                                                where id = 119 or parentid = 119
+                                                select
+                                                    id
+                                                from
+                                                    ou.rekv
+                                                where
+                                                     id = 119
+                                                  or parentid = 119
                                             ) then
         -- для отдела культуры только. проставим признак учреждения
         doc_tunnus = (
@@ -144,12 +150,12 @@ BEGIN
         RAISE EXCEPTION 'Korrigeerimised summa ainult < 0';
     END IF;
 
-    -- контроль периода для модуля ЗП
-    IF NOT (ou.fnc_aasta_palk_kontrol(user_rekvid, doc_kpv))
+    -- контроль периода для модуля
+    IF coalesce(kas_kontrollida_period, true) and
+       NOT (ou.fnc_aasta_palk_kontrol(user_rekvid, doc_kpv, 'sp_salvesta_palk_oper'))
     THEN
         RAISE EXCEPTION 'Viga, periodi kontrol. palk kinni';
     END IF;
-
 
     IF doc_tululiik IS NULL AND doc_libid IN (
                                                  SELECT
@@ -191,6 +197,18 @@ BEGIN
                            else doc_maksekpv end;
     end if;
 
+
+    -- kas ettemaks
+    if coalesce(doc_id, 0) > 0 then
+        select
+            (properties ->> 'kas_ettemaks'):: boolean as kas_ettemaks
+        into doc_kas_ettemaks
+        from
+            palk.palk_oper
+        where
+            parentid = doc_id;
+    end if;
+
     l_props = (
                   SELECT
                       row_to_json(row)
@@ -207,7 +225,8 @@ BEGIN
                               doc_ettemaksu_periood  as ettemaksu_periood,
                               doc_ettemaksu_oper_ids as ettemaksu_oper_ids,
                               doc_alus_oper_ids      as alus_oper_ids,
-                              doc_kas_eri_arvestus   as kas_eri_arvestus
+                              doc_kas_eri_arvestus   as kas_eri_arvestus,
+                              doc_lisa_selg          as lisa_selg
                       ) row
               );
 
@@ -558,6 +577,41 @@ BEGIN
         END IF;
 
     END IF;
+
+    -- если есть ссылка на табель, то сохраним ее тоже
+    if doc_tululiik is not null then
+        l_taabel_id = palk.get_palk_taabel_id(jsonb_build_object('palk_oper_id', doc_id));
+        if l_taabel_id is not null then
+            select
+                get_last_day(make_date(t.aasta, t.kuu, 1)) as umb_kpv
+            into l_umb_kpv
+            from
+                palk.palk_taabel1 t
+            where
+                id = l_taabel_id
+            limit 1;
+
+            if l_umb_kpv is not null and
+               make_date(year(l_umb_kpv), month(l_umb_kpv), 1) = make_date(year(doc_kpv), month(doc_kpv), 1) then
+                -- в текущем периоде, это не перерасчет прошлого месяца, а правку текущего
+                l_umb_kpv = null;
+            end if;
+
+            update palk.palk_oper
+            set
+                properties = properties::jsonb || jsonb_build_object('taabel_id', l_taabel_id)
+            where
+                parentid = doc_id;
+
+            if l_umb_kpv is not null then
+                update palk.palk_oper
+                set
+                    properties = properties::jsonb || jsonb_build_object('paranduse_kpv', l_umb_kpv)
+                where
+                    parentid = doc_id;
+            end if;
+        end if; -- doc_tululiik is not null
+    end if;
 
     -- расчет сальдо
     IF kas_arvesta_saldo IS NULL OR (kas_arvesta_saldo)

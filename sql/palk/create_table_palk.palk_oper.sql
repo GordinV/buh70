@@ -52,13 +52,23 @@ CREATE INDEX ix_palk_oper_kpv
 CREATE INDEX palk_oper_journalid
   ON palk.palk_oper (journalid);
 
+drop index if exists palk_oper_makse_kpv;
 
 CREATE INDEX palk_oper_makse_kpv
-    ON palk.palk_oper (jsonb_extract_path_text(properties, 'maksekpv'));
+    ON palk.palk_oper (jsonb_extract_path_text(properties, 'maksekpv'))
+where properties ->>'maksekpv' is not null;
 
 GRANT SELECT, UPDATE, INSERT, DELETE ON TABLE palk.palk_oper TO dbpeakasutaja;
 GRANT SELECT, UPDATE, INSERT, DELETE ON TABLE palk.palk_oper TO dbkasutaja;
 GRANT all ON TABLE palk.palk_oper TO dbadmin;
 GRANT SELECT ON TABLE palk.palk_oper TO dbvaatleja;
 
+CREATE INDEX if not exists  palk_oper_parentid
+    ON palk.palk_oper (parentid);
+
+-- поиск налогов по ид базовой операции (properties -> 'alus_oper_ids' @> '[id]')
+CREATE INDEX if not exists palk_oper_alus_oper_ids
+    ON palk.palk_oper USING gin ((properties -> 'alus_oper_ids') jsonb_path_ops);
+
+ANALYZE palk.palk_oper;
 

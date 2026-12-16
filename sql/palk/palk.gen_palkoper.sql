@@ -39,6 +39,7 @@ DECLARE
     kas_puhkused           boolean = params -> 'kas_puhkused'; -- ставим метку если у нас есть операции с отпуском params -> 'kas_puhkused'; -- ставим метку если у нас есть операции с отпуском
     v_puhkused             record;
     kas_vm                 boolean = false;
+    l_taabel_id            integer; -- ссфлка на табель, которой пошел в рассчет
 
 BEGIN
     -- проверка пользователя
@@ -79,7 +80,7 @@ BEGIN
     END IF;
 
     -- контроль периода для модуля ЗП
-    IF NOT (ou.fnc_aasta_palk_kontrol(v_user.rekvid, l_kpv))
+    IF NOT (ou.fnc_aasta_palk_kontrol(v_user.rekvid, l_kpv, 'gen_palkoper'))
     THEN
         error_code = 6;
         error_message = 'Viga, periodi kontrol. palk kinni';
@@ -88,7 +89,6 @@ BEGIN
         l_params = to_jsonb(v_tulemus);
         data = coalesce(data, '[]'::JSONB) || l_params::JSONB;
         RETURN;
-        RAISE EXCEPTION 'Viga, periodi kontrol. palk kinni';
     END IF;
 
     -- проверка массива отделов
@@ -110,117 +110,128 @@ BEGIN
     IF is_delete_prev_oper IS NOT NULL AND is_delete_prev_oper
     THEN
 
-        -- delete
-
-        PERFORM palk.sp_delete_palk_oper(user_id, po.id, FALSE)
+        PERFORM palk.sp_delete_palk_oper(user_id, po.id, FALSE, FALSE)
         FROM
             (
-                SELECT
-                    d.id,
-                    p.kpv,
-                    p.libid,
-                    p.rekvid,
-                    p.lepingid,
-                    p.konto,
-                    t.osakondid,
-                    ((enum_range(NULL :: PALK_LIIK))[(lib.properties :: JSONB ->> 'liik') :: INTEGER]) :: TEXT AS palk_liik,
-                    p.properties -> 'alus_oper_ids'                                                            as alus_oper_ids,
-                    (p.properties ->> 'puudumise_id')::integer                                                 as puudumise_id
-                FROM
-                    docs.doc                      d
-                        INNER JOIN palk.palk_oper p ON p.parentid = d.id
-                        INNER JOIN libs.library   lib ON p.libid = lib.id AND lib.library = 'PALK'
-                        INNER JOIN palk.tooleping t ON p.lepingid = t.id
-                        INNER JOIN libs.asutus    a ON t.parentid = a.id
-                WHERE
-                      d.doc_type_id IN (
-                                           SELECT
-                                               id
-                                           FROM
-                                               libs.library l
-                                           WHERE
-                                                 l.library = 'DOK'
-                                             AND l.kood = 'PALK_OPER'
-                                       )
-                  AND d.status <> 3
-            ) po
-        WHERE
-              po.kpv = l_kpv
-          AND po.lepingid IN (
-                                 SELECT
-                                     t.id
-                                 FROM
-                                     palk.tooleping t
-                                 WHERE
-                                       (t.id IN (
-                                                    SELECT
-                                                        value :: INTEGER
-                                                    FROM
-                                                        json_array_elements_text(l_leping_ids)
-                                                )
-                                           OR (t.parentid IN (
-                                                                 SELECT
-                                                                     value :: INTEGER
-                                                                 FROM
-                                                                     json_array_elements_text(l_isik_ids)
-                                                                 where
-                                                                     l_isik_ids is not null
-                                                             )
-                                               AND osakondid IN (
-                                                                    SELECT
-                                                                        value :: INTEGER
-                                                                    FROM
-                                                                        json_array_elements_text(l_osakond_ids)
-                                                                    where
-                                                                        l_osakond_ids is not null
-                                                                )
-                                            )
-                                           )
-                                   AND t.algab <= l_kpv
-                                   AND (t.lopp IS NULL OR t.lopp >= l_kpv)
-                                   AND t.rekvid IN (
+                with
+                    lepingud as (
+                                    SELECT
+                                        t.id,
+                                        t.osakondid,
+                                        t.parentid
+                                    FROM
+                                        palk.tooleping t
+                                    WHERE
+                                          (t.id IN (
                                                        SELECT
-                                                           rekvid
+                                                           value::INTEGER
                                                        FROM
-                                                           ou.userid u
-                                                       WHERE
-                                                           u.id = user_id
+                                                           json_array_elements_text(l_leping_ids::json)
                                                    )
-                                   AND t.status <> array_position((enum_range(NULL :: DOK_STATUS)), 'deleted')
-                             )
-          AND po.palk_liik NOT IN ('TASU')
-              -- без отпускных
-          and not exists
-              (
-                  select 1 from palk.palk_kulu_kontod pkk where pkk.puhkused_kontod @> array [po.konto::text]
-              )
-              -- без надогов на отпускные или на отдельные расчеты
-          and not exists
-              (
-                  select
-                      id
-                  from
-                      palk.palk_oper ppo
-                  where
-                        to_jsonb(parentid) <@ coalesce(po.alus_oper_ids, to_jsonb(po.id))
-                    and exists
-                        (
-                            select
-                                1
-                            from
-                                palk.palk_kulu_kontod pkk
-                            where
-                                pkk.puhkused_kontod @> array [ppo.konto::text]
-                        )
-              )
-              -- без связанных с регистром отсутствий расчетов (больничные, обучение и т.д.)
-          and (po.puudumise_id is null or
-               not exists
-               (
-                   select 1 from palk.puudumine pd where pd.id = po.puudumise_id and pd.status <> 'deleted'
-               )
-                  );
-
+                                              OR (t.parentid IN (
+                                                                    SELECT
+                                                                        value::INTEGER
+                                                                    FROM
+                                                                        json_array_elements_text(l_isik_ids::json)
+                                                                    WHERE
+                                                                        l_isik_ids IS NOT NULL
+                                                                )
+                                                  AND osakondid IN (
+                                                                       SELECT
+                                                                           value::INTEGER
+                                                                       FROM
+                                                                           json_array_elements_text(l_osakond_ids::json)
+                                                                       WHERE
+                                                                           l_osakond_ids IS NOT NULL
+                                                                   )
+                                               ))
+                                      AND t.algab <= l_kpv::date
+                                      AND (t.lopp IS NULL OR t.lopp >= l_kpv::date)
+                                      AND t.rekvid IN (
+                                                          SELECT
+                                                              rekvid
+                                                          FROM
+                                                              ou.userid u
+                                                          WHERE
+                                                              u.id = user_id
+                                                      )
+                                      AND t.status <>
+                                          array_position((enum_range(NULL :: DOK_STATUS)), 'deleted')
+                    )
+                select *
+                from
+                    (
+                        SELECT
+                            d.id,
+                            p.kpv,
+                            p.libid,
+                            p.rekvid,
+                            p.lepingid,
+                            p.konto,
+                            t.osakondid,
+                            ((enum_range(NULL :: PALK_LIIK))[(lib.properties :: JSONB ->> 'liik') :: INTEGER]) :: TEXT AS palk_liik,
+                            p.properties -> 'alus_oper_ids'                                                            as alus_oper_ids,
+                            (p.properties ->> 'puudumise_id')::integer                                                 as puudumise_id
+                        FROM
+                            docs.doc                      d
+                                INNER JOIN palk.palk_oper p ON p.parentid = d.id
+                                INNER JOIN libs.library   lib ON p.libid = lib.id AND lib.library = 'PALK'
+                                INNER JOIN lepingud       t ON p.lepingid = t.id
+                        WHERE
+                              d.doc_type_id IN (
+                                                   SELECT
+                                                       id
+                                                   FROM
+                                                       libs.library l
+                                                   WHERE
+                                                         l.library = 'DOK'
+                                                     AND l.kood = 'PALK_OPER'
+                                               )
+                          AND d.status <> 3
+                    ) po
+                WHERE
+                      po.kpv = l_kpv
+                  AND po.palk_liik NOT IN ('TASU')
+                      -- без отпускных
+                  and not exists
+                      (
+                          select 1 from palk.palk_kulu_kontod pkk where pkk.puhkused_kontod @> array [po.konto::text]
+                      )
+                      -- без надогов на отпускные или на отдельные расчеты
+                  and not exists
+                      (
+                          select
+                              ppo.id
+                          from
+                              lepingud                      l
+                                  inner join palk.palk_oper ppo on l.id = ppo.lepingid
+                          where
+                                to_jsonb(ppo.parentid) <@ coalesce(po.alus_oper_ids, to_jsonb(po.id))
+                            and exists
+                                (
+                                    select
+                                        1
+                                    from
+                                        palk.palk_kulu_kontod pkk
+                                    where
+                                        pkk.puhkused_kontod @> array [ppo.konto::text]
+                                )
+                      )
+                      -- без связанных с регистром отсутствий расчетов (больничные, обучение и т.д.)
+                  and (po.puudumise_id is null or
+                       not exists
+                       (
+                           select
+                               1
+                           from
+                               palk.puudumine          pd
+                                   inner join lepingud l on l.id = pd.lepingid
+                           where
+                                 pd.id = po.puudumise_id
+                             and pd.status <> 'deleted'
+                       )
+                          )
+            ) po;
     END IF;
 
     -- грузим ПО , если задан параметр palk_oper_id , для дальнейшего использования классификаторов
@@ -245,9 +256,11 @@ BEGIN
             t.rekvid,
             t.parentId,
             ltrim(rtrim(a.nimetus)) AS nimi,
+            ltrim(rtrim(a.regkood)) as isikukood,
             CASE
                 WHEN coalesce(a.tp, '800699') LIKE '800%' THEN '800699'
                 ELSE a.tp END       AS tp -- берем за основу клиентский ТП код. если пусто, то 800699
+
         FROM
             palk.tooleping             t
                 INNER JOIN libs.asutus a ON a.id = t.parentid
@@ -284,7 +297,6 @@ BEGIN
           AND t.status <> array_position((enum_range(NULL :: DOK_STATUS)), 'deleted')
         ORDER BY t.pohikoht DESC, t.koormus DESC
         LOOP
-
 
             --            проверим наличие выплат в параметрах
 
@@ -410,6 +422,17 @@ BEGIN
 
                     END IF;
 
+                    -- контроль за пенсионным возрастом (налог на безработицу с человека
+                    if v_lib.liik = 7 AND NOT v_lib.is_asutusest and palk.kas_soodustus_mvt(v_tooleping.isikukood, l_kpv, true) then
+                        error_code = 6;
+                        error_message = 'Viga: vale TKM arvestus. PENSIONÄÄR. '+v_tooleping.nimi;
+                        result = 0;
+                        SELECT error_message, error_code INTO v_tulemus;
+                        l_params = to_jsonb(v_tulemus);
+                        data = coalesce(data, '[]'::JSONB) || l_params::JSONB;
+                        continue ;
+                    end if;
+
                     -- Готовим параметры для расчета
                     SELECT
                         row_to_json(row)
@@ -420,9 +443,11 @@ BEGIN
                                 l_kpv              AS kpv,
                                 v_tooleping.rekvid AS rekvid,
                                 v_tooleping.id     AS lepingid,
-                                false              as kas_puhkus, -- только обычную ЗП, отпуска вынесем отдельно
+                                false              as kas_puhkus,   -- только обычную ЗП, отпуска вынесем отдельно
                                 V_lib.id           AS libid,
-                                l_palk_oper_id     as puhk_oper_id -- считаем только на это начисление
+                                l_palk_oper_id     as puhk_oper_id, -- считаем только на это начисление,
+                                false              as kas_kontrollida_period
+
                         ) row;
 
                     -- определяем расчетную процедуру
@@ -475,6 +500,7 @@ BEGIN
 
                     IF tulemus.summa IS NOT NULL AND tulemus.summa <> 0
                     THEN
+
                         -- поиск аналогичной операции
                         SELECT
                             parentid
@@ -524,15 +550,16 @@ BEGIN
                             coalesce((l_tulemus_json ->> 'tka') :: NUMERIC, 0) :: NUMERIC AS tka,
                             coalesce((l_tulemus_json ->> 'pm') :: NUMERIC, 0) :: NUMERIC  AS pensmaks,
                             coalesce((l_tulemus_json ->> 'mvt') :: NUMERIC, 0) :: NUMERIC AS tulubaas,
+                            l_tulemus_json ->> 'umb_kpv'                                  as paranduse_kpv,
                             v_lib.tululiik                                                AS tululiik,
                             l_tulemus_json ->> 'selg' :: TEXT                             AS muud,
                             TRUE                                                          AS kas_lausend,
                             FALSE                                                         AS kas_arvesta_saldo,
                             l_tulemus_json -> 'ettemaksu_oper_ids'                        as ettemaksu_oper_ids,
                             tulemus.alus_oper_ids                                         as alus_oper_ids,
-                            (l_palk_oper_id is not null)::boolean                         as kas_eri_arvestus, -- чтобы разделить расчет налогов
-                            l_puudumine_id                                                as puudumise_id      -- если задан отдельный расчет для данного отсутствия
-
+                            (l_palk_oper_id is not null)::boolean                         as kas_eri_arvestus,      -- чтобы разделить расчет налогов
+                            l_puudumine_id                                                as puudumise_id,          -- если задан отдельный расчет для данного отсутствия
+                            false                                                         as kas_kontrollida_period -- период уже проверен
                         INTO v_palk_oper
                         FROM
                             palk.com_palk_lib AS l
@@ -646,9 +673,10 @@ BEGIN
                                 palk.palk_oper              po
                                     inner join libs.library l on l.id = po.libid
                             where
-                                  po.properties -> 'alus_oper_ids' @> ('[]'::jsonb || to_jsonb(2260))
+                                  po.properties -> 'alus_oper_ids' @>
+                                  ('[]'::jsonb || to_jsonb(v_puhkused.puhkuse_oper_id))
                               and (l.properties::jsonb ->> 'liik')::integer = 7
-                              and l.properties::jsonb -> 'asutusest' = to_jsonb(1) -- tka
+                              and (l.properties::jsonb ->> 'asutusest')::integer = 1 -- tka
 
                         ) then
 
@@ -791,9 +819,11 @@ BEGIN
                         v_lib.objekt,
                         v_tooleping.tp :: TEXT                                                AS tp,
                         coalesce((l_tulemus_json ->> 'sm') :: NUMERIC, tulemus.sm) :: NUMERIC AS sotsmaks,
-                        l_tulemus_json ->> 'selg' :: TEXT                                     AS muud,
+                        (l_tulemus_json ->> 'selg') :: TEXT                                   AS muud,
                         TRUE                                                                  AS kas_lausend,
-                        FALSE                                                                 AS kas_kas_arvesta_saldo
+                        FALSE                                                                 AS kas_kas_arvesta_saldo,
+                        false                                                                 as kas_kontrollida_period -- период уже проверен
+
                     INTO v_palk_oper
                     FROM
                         palk.com_palk_lib AS l

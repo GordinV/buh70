@@ -2,10 +2,12 @@
 
 DROP FUNCTION IF EXISTS palk.sp_delete_palk_oper(INTEGER, INTEGER);
 DROP FUNCTION IF EXISTS palk.sp_delete_palk_oper(INTEGER, INTEGER, BOOLEAN);
+DROP FUNCTION IF EXISTS palk.sp_delete_palk_oper(INTEGER, INTEGER, BOOLEAN, boolean);
 
 CREATE OR REPLACE FUNCTION palk.sp_delete_palk_oper(IN user_id INTEGER,
                                                     IN doc_id INTEGER,
                                                     IN kas_arvesta_saldo BOOLEAN DEFAULT TRUE,
+                                                    IN kas_kontrollida_period BOOLEAN DEFAULT TRUE,
                                                     OUT error_code INTEGER,
                                                     OUT result INTEGER,
                                                     OUT error_message TEXT)
@@ -13,10 +15,10 @@ CREATE OR REPLACE FUNCTION palk.sp_delete_palk_oper(IN user_id INTEGER,
 $BODY$
 
 DECLARE
-    v_doc             RECORD;
-    v_seotud_docs     RECORD;
-    palk_oper_history JSONB;
-    new_history       JSONB;
+    v_doc         RECORD;
+    v_seotud_docs RECORD;
+--    palk_oper_history JSONB;
+    new_history   JSONB;
 BEGIN
 
     SELECT
@@ -84,7 +86,7 @@ BEGIN
 
     -- Проверка на наличие связанных документов и их типов (если тип не проводка, то удалять нельзя кроме проводки)
 
-    IF exists
+/*    IF exists
     (
         SELECT
             d.id
@@ -115,8 +117,9 @@ BEGIN
         RETURN;
     END IF;
 
+*/
     -- контроль периода для модуля ЗП
-    IF NOT (ou.fnc_aasta_palk_kontrol(v_doc.rekvid, v_doc.kpv))
+    IF kas_kontrollida_period and NOT (ou.fnc_aasta_palk_kontrol(v_doc.rekvid, v_doc.kpv))
     THEN
         RAISE EXCEPTION 'Viga, periodi kontrol. palk kinni';
     END IF;
@@ -125,7 +128,7 @@ BEGIN
     -- Логгирование удаленного документа
     -- docs.arv
 
-    palk_oper_history = row_to_json(row.*)
+/*    palk_oper_history = row_to_json(row.*)
                         FROM
                             (
                                 SELECT
@@ -135,16 +138,16 @@ BEGIN
                                 WHERE
                                     a.parentid = doc_id
                             ) ROW;
-
+*/
     SELECT
         row_to_json(row)
     INTO new_history
     FROM
         (
             SELECT
-                now()             AS deleted,
-                v_doc.user_name   AS user,
-                palk_oper_history AS palk_oper
+                now()           AS deleted,
+                v_doc.user_name AS user
+--                palk_oper_history AS palk_oper
         ) row;
 
     DELETE
@@ -188,38 +191,34 @@ BEGIN
         FOR v_seotud_docs IN
             SELECT unnest(v_doc.docs_ids) AS id
             LOOP
-                PERFORM docs.sp_delete_journal(user_id, v_seotud_docs.id);
+                PERFORM docs.sp_delete_journal(user_id, v_seotud_docs.id, TRUE);
             END LOOP;
     END IF;
 
     if v_doc.parallel_lausend_id is not null then
-        PERFORM docs.sp_delete_journal(user_id, v_doc.parallel_lausend_id);
+        PERFORM docs.sp_delete_journal(user_id, v_doc.parallel_lausend_id, TRUE);
     end if;
 
+
     -- удаление ссылки в регистре отсутствий, если отпускные или больничный
-    if v_doc.puudumise_id is not null and v_doc.palk_liik = 'ARVESTUSED' then
+    if v_doc.puudumise_id is not null and v_doc.palk_liik = 'ARVESTUSED'
+        and not exists
+       (
+           select
+               id
+           from
+               palk.palk_oper po
+           where
+                 (po.properties ->> 'puudumise_id')::integer = v_doc.puudumise_id
+             and po.lepingid = v_doc.lepingid
+             and po.parentid <> doc_id
+       )
+    then
         update palk.puudumine
         set
             properties = coalesce(properties, '{}'::jsonb) || jsonb_build_object('palk_oper_id', null)
         where
             id = v_doc.puudumise_id;
-    end if;
-
-    if exists
-    (
-        select
-            1
-        from
-            palk.puudumine
-        where
-            (properties ->> 'palk_oper_id')::integer = doc_id
-    ) then
-        -- снимем ссылку на удаленную операцию
-        update palk.puudumine
-        set
-            properties = properties || jsonb_build_object('palk_oper_id', null)
-        where
-            (properties ->> 'palk_oper_id')::integer = doc_id;
 
     end if;
 
@@ -242,5 +241,5 @@ $BODY$
     VOLATILE
     COST 100;
 
-GRANT EXECUTE ON FUNCTION palk.sp_delete_palk_oper(INTEGER, INTEGER, BOOLEAN) TO dbkasutaja;
-GRANT EXECUTE ON FUNCTION palk.sp_delete_palk_oper(INTEGER, INTEGER, BOOLEAN) TO dbpeakasutaja;
+GRANT EXECUTE ON FUNCTION palk.sp_delete_palk_oper(INTEGER, INTEGER, BOOLEAN,BOOLEAN) TO dbkasutaja;
+GRANT EXECUTE ON FUNCTION palk.sp_delete_palk_oper(INTEGER, INTEGER, BOOLEAN,BOOLEAN) TO dbpeakasutaja;

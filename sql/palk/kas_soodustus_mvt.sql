@@ -15,6 +15,8 @@ DECLARE
     l_aasta       INTEGER;
     l_age         INTERVAL;
     l_kasutav_kpv date    = make_date(year(l_kpv), 12, 31);
+    l_days        interval ;
+    l_mvt         numeric = 700;
 BEGIN
     IF l_isikukood IS NULL OR l_isikukood = '' OR len(l_isikukood) < 7
     THEN
@@ -24,6 +26,9 @@ BEGIN
     -- расчитываем день рождения
     -- aasta
     l_sunnipaev = palk.get_sunnipaev(l_isikukood);
+
+    l_kasutav_kpv = get_last_day(make_date(year(l_kpv), month(l_kpv), 01));
+
     l_aasta = year(l_sunnipaev);
     -- уточняем расчет срока наступления льготы
 
@@ -43,7 +48,7 @@ BEGIN
     THEN
         l_tahtaeg = make_interval(years => 64, months =>9);
     ELSE
-        l_tahtaeg = make_interval(years => 65);
+        l_tahtaeg = make_interval(years => 65, days => 28);
 
         --        l_tahtaeg = age(l_kasutav_kpv::TIMESTAMP, l_sunnipaev::TIMESTAMP);
     END IF;
@@ -58,7 +63,28 @@ BEGIN
 --1960. aastal, siis 64 aastat ja 9 kuud
 --1961. aastal, siis 65 aastat
 
+    raise notice 'l_age %, l_tahtaeg %',l_age, l_tahtaeg;
+
+
     tuulemus = l_age::INTERVAL > l_tahtaeg::INTERVAL;
+
+    if not l_soodustus then
+        select
+            max(summa) as mvt
+        into l_mvt
+        from
+            palk.taotlus_mvt              m
+                inner join palk.tooleping t on t.id = m.lepingid
+                inner join libs.asutus    a on a.id = t.parentid
+        where
+            a.regkood = l_isikukood;
+
+        if l_mvt = 776 then
+            tuulemus = true;
+--        raise notice 'l_mvt %, v_palk_config.tapsestatud_pensionari_tulubaas %, tuulemus %',l_mvt, v_palk_config.tapsestatud_pensionari_tulubaas, tuulemus;
+        end if;
+    end if;
+
 
     RETURN tuulemus;
 

@@ -45,44 +45,49 @@ BEGIN
                                 AND pk.lepingid = p.lepingid
             LEFT OUTER JOIN palk.palk_taabel1 pt
                             ON pt.lepingid = p.lepingid
-                                -- только для процентных операций
-                                and not empty(pk.percent_::integer)
+                                   -- только для процентных операций
+                                   and not empty(pk.percent_::integer)
 
-                                -- только если нет прямой ссылки
-                                and p.taabel_id is null
-                                AND pt.status <> 'deleted'
-/*                                AND (pt.aasta = date_part('year', case
-                                                                      when (p.p_kpv) is not null
-                                                                          then (p.p_kpv)::date
-                                                                      else p.kpv end)::integer
-                                    AND pt.kuu = date_part('month', case
-                                                                        when (p.p_kpv) is not null
-                                                                            then (p.p_kpv)::date
-                                                                        else p.kpv end)::integer
+                                   -- только если нет прямой ссылки
+                                   AND pt.status <> 'deleted'
+                                   -- только если нет прямой ссылки
+                                   and p.taabel_id is null
+                                   AND pt.status <> 'deleted'
+                                   and p.p_kpv is null
+                                   AND make_date(pt.aasta, pt.kuu, 1)::date in (
+                                                                                   select
+                                                                                       make_date(
+                                                                                               year((p.kpv - interval '1 month')::date),
+                                                                                               month((p.kpv - interval '1 month')::date),
+                                                                                               1)
+                                                                                   union all
+                                                                                   select
+                                                                                       make_date(
+                                                                                               year((p.kpv - interval '2 month')::date),
+                                                                                               month((p.kpv - interval '2 month')::date),
+                                                                                               1)
+                                                                                   union all
+                                                                                   select
+                                                                                       make_date(
+                                                                                               year((p.kpv - interval '3 month')::date),
+                                                                                               month((p.kpv - interval '3 month')::date),
+                                                                                               1)
+                                                                               )
+                                or
+                               (pt.aasta = date_part('year', case
+                                                                 when (p.p_kpv) is not null
+                                                                     then (p.p_kpv)::date
+                                                                 else p.kpv end)::integer
+                                   AND pt.kuu = date_part('month', case
+                                                                       when (p.p_kpv) is not null
+                                                                           then (p.p_kpv)::date
+                                                                       else p.kpv end)::integer
                                    )
-*/
-                                AND (
-                                   p.p_kpv is null
-                                       and make_date(pt.aasta, pt.kuu, 1)::date =
-                                           make_date(year((p.kpv - interval '1 month')::date),
-                                                     month((p.kpv - interval '1 month')::date), 1)
-                                       or (
-                                       (pt.aasta = date_part('year', case
-                                                                         when (p.p_kpv) is not null
-                                                                             then (p.p_kpv)::date
-                                                                         else p.kpv end)::integer
-                                           AND pt.kuu = date_part('month', case
-                                                                               when (p.p_kpv) is not null
-                                                                                   then (p.p_kpv)::date
-                                                                               else p.kpv end)::integer
-                                           )
-                                       ))
-                                AND pt.tyyp::text = p.taabeli_tyyp::text
-            ,
+                                   AND pt.tyyp::text = p.taabeli_tyyp::text,
         palk.palk_kulu_kontod                 pkk
     WHERE
-        array [p.konto]::text[] <@ pkk.pohi_palk_kontod
-    and p.taabeli_tyyp::TEXT <> 'TAVALINE'
+          array [p.konto]::text[] <@ pkk.pohi_palk_kontod
+      and p.taabeli_tyyp::TEXT <> 'TAVALINE'
     limit 1;
 
 

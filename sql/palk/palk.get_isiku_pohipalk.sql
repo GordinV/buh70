@@ -15,8 +15,10 @@ DECLARE
     l_amet_id    integer = (params ->> 'amet_id')::integer;
     l_klassif    jsonb   = (params -> 'ameti_klassif');
     l_palga_maar integer = (params ->> 'palgamaar')::integer;
+    kas_tavaline boolean = coalesce((params ->> 'kas_tavaline')::boolean, false)::boolean;
 
 BEGIN
+
     -- lepingid
     l_summa =
             case
@@ -33,7 +35,17 @@ BEGIN
 
                         select
                             case
-                                when make_date(year(arv.proj_kuni), month(arv.proj_kuni), 01) =
+                                when not kas_tavaline
+                                    -- если поправка и проект, то вернем месячную сумму. И. Ефимова 11.05.2026
+                                    then arv.kuu_summa
+                                when kas_tavaline and not make_date(year(arv.proj_kuni), month(arv.proj_kuni), 01) =
+                                                          make_date(year(arv.seisuga), month(arv.seisuga), 01)
+                                    -- По итогам совещания 22.05.2026 года надо сделать следующее:
+                                    -- 1. Снять контроль по проектным выплатам Отдела культуры и оставить лимит месяца (например 591 евро).
+                                    then arv.kuu_summa
+                                when
+                                    -- оставил для истории
+                                    make_date(year(arv.proj_kuni), month(arv.proj_kuni), 01) =
                                      make_date(year(arv.seisuga), month(arv.seisuga), 01) then
                                     -- последний период, берем только остаток
                                     (arv.summa_kokku - arv.kasutatud_kokku)
