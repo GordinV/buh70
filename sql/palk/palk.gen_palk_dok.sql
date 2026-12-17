@@ -21,8 +21,12 @@ DECLARE
     v_po            RECORD;
     v_mk            RECORD;
     v_mk1           RECORD;
+    v_vorder        RECORD;
+    v_vorder1       RECORD;
     ids             INTEGER[];
     l_grid_params   JSONB   = '[]';
+    l_mmk_grid      JSONB[]; -- строки ммк
+    l_data          JSONB[]; -- строки отчета
     l_dok_id        INTEGER = 0; -- ИД сформированной проводки
     v_palk_kaart    RECORD; -- соберем все данные операции в строку
     v_user          RECORD;
@@ -32,7 +36,7 @@ DECLARE
                                WHERE id = user_id
                                LIMIT 1);
     MK_TYYP         INTEGER = 1; -- VMK
-    l_mk_number     BIGINT  = docs.sp_get_number(l_rekv_id, 'VMK', year(l_kpv), NULL);
+    l_mk_number     BIGINT; -- номер берем из последовательности при создании платежа
     l_vorder_number INTEGER = docs.sp_get_number(l_rekv_id, 'VORDER'::TEXT, year(l_kpv), NULL::INTEGER);
     v_tulemus       RECORD;
     l_journal_ids   INTEGER[];
@@ -122,9 +126,7 @@ BEGIN
                aadress,
                tp,
                is_kassa,
-               array_agg(CASE WHEN docs_ids = '{}' THEN '{0}'::INTEGER[] ELSE docs_ids END) AS docs_ids,
---               array_agg(docs_ids)  AS docs_ids,
-               array_agg(journalid)                                                         AS journal_ids,
+               array_agg(journalid) FILTER (WHERE journalid IS NOT NULL)                    AS journal_ids,
                array_agg(qry.id)                                                            AS po_ids
 
         FROM (
@@ -159,8 +161,7 @@ BEGIN
                                   FROM ou.aa aa
                                   WHERE aa.parentid = d.rekvid
                                     AND konto = (l.properties :: JSON ->> 'konto')
-                                  LIMIT 1), FALSE)              AS is_kassa,
-                        d.docs_ids                              AS docs_ids
+                                  LIMIT 1), FALSE)              AS is_kassa
                  FROM palk.palk_oper po
                           INNER JOIN docs.doc d ON d.id = po.parentid
                           INNER JOIN palk.tooleping t ON t.id = po.lepingid
@@ -215,15 +216,21 @@ BEGIN
                    NULL::INTEGER           AS error_code
             INTO v_tulemus;
 
+            l_dok_id = 0;
+
             -- создаем документ
 
             IF NOT v_po.is_kassa
             THEN
+                -- ммк - один номер на весь документ, иначе свой номер на каждый платеж
+                IF NOT kas_mmk OR l_mk_number IS NULL
+                THEN
+                    l_mk_number = docs.sp_get_number(l_rekv_id, 'VMK', year(l_kpv), NULL);
+                END IF;
 
                 IF NOT kas_mmk
                 THEN
                     -- для ммк параметры созданы выше
---                    l_mk_number = docs.sp_get_number(l_rekv_id, 'VMK', year(l_kpv), NULL);
                     -- MK
                     SELECT 0                                  AS id,
                            'VMK'                              AS doc_type_id,
@@ -259,11 +266,15 @@ BEGIN
                     RAISE EXCEPTION 'Viga, puudub arveldus arve %',v_po.nimi;
                 END IF;
 
-                l_grid_params = l_grid_params || to_jsonb(v_mk1);
-
-
-                IF NOT kas_mmk
+                IF kas_mmk
                 THEN
+                    -- копим строки, ссылки и проводки для общего документа
+                    l_mmk_grid = array_append(l_mmk_grid, to_jsonb(v_mk1));
+                    l_journal_ids = l_journal_ids || v_po.journal_ids;
+                    l_po_ids = l_po_ids || v_po.po_ids;
+                ELSE
+                    l_grid_params = jsonb_build_array(to_jsonb(v_mk1));
+
                     -- создаем мк, не ммк
                     v_mk.number = l_mk_number;
 
@@ -278,15 +289,11 @@ BEGIN
                             l_params :: JSON,
                             user_id,
                             v_po.rekvid);
-
-                    -- обнулим данные мк
-                    l_grid_params = '[]'::JSONB;
                 END IF;
 
             ELSE
                 -- VORDER
-                SELECT coalesce(l_dok_id, 0) AS id,
-                       2                     AS tyyp,
+                SELECT 2                     AS tyyp,
                        l_vorder_number       AS number,
                        0 :: INTEGER          AS id,
                        l_kpv                 AS kpv,
@@ -296,7 +303,7 @@ BEGIN
                        'Tasu töötamisest'    AS muud,
                        'Tasu töötamisest'    AS alus,
                        v_po.summa            AS summa
-                INTO v_mk;
+                INTO v_vorder;
 
                 --MK1
                 SELECT v_po.isikid AS asutusid,
@@ -310,13 +317,13 @@ BEGIN
                        v_po.tunnus,
                        v_po.tp,
                        v_po.summa  AS summa
-                INTO v_mk1;
+                INTO v_vorder1;
 
-                l_grid_params = l_grid_params || to_jsonb(v_mk1);
+                l_grid_params = jsonb_build_array(to_jsonb(v_vorder1));
 
                 SELECT json_object_agg('data', qry.data || qry."gridData")
                 INTO l_params
-                FROM (SELECT to_jsonb(v_mk)                              AS data,
+                FROM (SELECT to_jsonb(v_vorder)                          AS data,
                              jsonb_object_agg('gridData', l_grid_params) AS "gridData") qry;
 
                 -- save results
@@ -324,13 +331,10 @@ BEGIN
                         l_params :: JSON,
                         user_id,
                         v_po.rekvid);
-
-                l_grid_params = '[]'::JSONB;
-
-                l_vorder_number = l_vorder_number + 1;
             END IF;
 
-            IF NOT kas_mmk
+            -- в режиме ммк кассовый ордер остается отдельным документом
+            IF NOT kas_mmk OR v_po.is_kassa
             THEN
                 IF l_dok_id IS NOT NULL AND l_dok_id > 0
                 THEN
@@ -360,22 +364,30 @@ BEGIN
 
             l_params = to_jsonb(row.*)
                        FROM (
-                                SELECT l_dok_id                                                  AS doc_id,
-                                       ltrim(rtrim(v_po.nimi)) || ': mk number: ' || l_mk_number AS error_message,
-                                       0::INTEGER                                                AS error_code
+                                SELECT l_dok_id      AS doc_id,
+                                       ltrim(rtrim(v_po.nimi)) ||
+                                       CASE
+                                           WHEN v_po.is_kassa THEN ': vorder number: ' || l_vorder_number
+                                           ELSE ': mk number: ' || l_mk_number
+                                           END       AS error_message,
+                                       0::INTEGER    AS error_code
                             ) row;
-            data = coalesce(data, '[]'::JSONB) || l_params::JSONB;
+            l_data = array_append(l_data, l_params);
 
-            -- пишем массив проводок для дальнейшей работы
-            l_journal_ids = l_journal_ids || v_po.journal_ids;
-            l_po_ids = l_po_ids || v_po.po_ids;
-
-            l_mk_number = l_mk_number + 1;
+            IF v_po.is_kassa
+            THEN
+                l_vorder_number = l_vorder_number + 1;
+            END IF;
         END LOOP; -- po loop
 
-    IF kas_mmk
+    data = to_jsonb(l_data);
+
+    IF kas_mmk AND l_mmk_grid IS NOT NULL
     THEN
         -- сохраним ммк
+        v_mk.number = l_mk_number;
+        l_grid_params = to_jsonb(l_mmk_grid);
+
         SELECT json_object_agg('data', qry.data || qry."gridData")
         INTO l_params
         FROM (SELECT 0                                           AS id,
@@ -386,7 +398,7 @@ BEGIN
         l_dok_id = docs.sp_salvesta_mk(
                 l_params :: JSON,
                 user_id,
-                v_po.rekvid);
+                v_user.rekvid);
 
         IF l_dok_id IS NOT NULL AND l_dok_id > 0
         THEN
@@ -437,7 +449,7 @@ EXCEPTION
             v_tulemus.error_message = v_tulemus.error_message || SQLERRM;
             v_tulemus.error_code = 1;
             l_params = to_jsonb(v_tulemus);
-            data = coalesce(data, '[]'::JSONB) || l_params::JSONB;
+            data = coalesce(data, to_jsonb(l_data));
 
             RAISE NOTICE 'error % %', SQLERRM, SQLSTATE;
             error_code = 1;

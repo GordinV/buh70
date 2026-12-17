@@ -370,20 +370,22 @@ BEGIN
 
             END IF;
 
-            -- delete record which not in json
-
-            DELETE
-            FROM
-                docs.mk1
-            WHERE
-                  parentid = mk_id
-              AND id NOT IN (
-                                SELECT unnest(ids)
-                            );
-
             l_uus_tasu_summa = l_uus_tasu_summa + json_record.summa;
 
         END LOOP;
+
+    -- delete record which not in json (один раз, после обработки всех строк)
+    IF ids IS NOT NULL
+    THEN
+        DELETE
+        FROM
+            docs.mk1
+        WHERE
+              parentid = mk_id
+          AND id NOT IN (
+                            SELECT unnest(ids)
+                        );
+    END IF;
 
     -- правим сумму оплаты
     raise notice 'save mk kas_muudatus %, doc_id %',kas_muudatus, doc_id;
