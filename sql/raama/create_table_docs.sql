@@ -27,8 +27,6 @@ ALTER TABLE docs.doc
     ADD COLUMN docs_ids INTEGER[];
 COMMENT ON COLUMN docs.doc.docs_ids IS 'seotud dokumendide id';
 
-CREATE INDEX idx_doc_status ON docs.doc USING btree (status);
-
 
 /*
 
