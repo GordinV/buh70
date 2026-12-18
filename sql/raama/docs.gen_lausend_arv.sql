@@ -858,29 +858,35 @@ BEGIN
                                                          )::integer, 0)::integer > 0 and v_arv.umardamine <> 0)
             or l_journal_kokku <> v_arv.summa
         then
-            -- формируем строку на сумму округления
+            -- формируем строку на сумму округления, конто уточнены В.Б. 18.12.2026
             SELECT
-                0                                                                  AS id,
+                0                               AS id,
                 case
                     when v_arv.umardamine <> 0 then v_arv.umardamine
                     when l_journal_kokku <> v_arv.summa then v_arv.summa - l_journal_kokku
                     else 0
-                    end                                                            AS summa,
-                coalesce(v_arv1.valuuta, 'EUR')                                    AS valuuta,
-                coalesce(v_arv1.kuurs, 1)                                          AS kuurs,
-                case when empty(lcDbKonto) then v_dokprop.konto else lcDbKonto end AS deebet,
-                '608090'                                                           AS kreedit,
-                v_arv1.tp                                                          AS lisa_d,
-                v_arv1.tp                                                          AS lisa_k,
-                coalesce(v_arv1.tunnus, '')                                        AS tunnus,
-                v_arv1.objekt                                                      AS objekt,
-                coalesce(v_arv1.proj, '')                                          AS proj,
-                coalesce(v_arv1.kood1, '')                                         AS kood1,
-                'LE-P'                                                             AS kood2,
-                coalesce(v_arv1.kood3, '')                                         AS kood3,
-                coalesce(v_arv1.kood4, '')                                         AS kood4,
-                '608'                                                              AS kood5,
-                'Ümardamine'                                                       as muud
+                    end                         AS summa,
+                coalesce(v_arv1.valuuta, 'EUR') AS valuuta,
+                coalesce(v_arv1.kuurs, 1)       AS kuurs,
+                case
+                    -- расходный счет
+                    when v_arv.liik = 1 then '608090'
+                    when empty(lcDbKonto) then v_dokprop.konto
+                    else lcDbKonto end          AS deebet,
+                case
+                    when v_arv.liik = 1 then v_dokprop.konto
+                    else '608090' end           AS kreedit,
+                v_arv1.tp                       AS lisa_d,
+                v_arv1.tp                       AS lisa_k,
+                coalesce(v_arv1.tunnus, '')     AS tunnus,
+                v_arv1.objekt                   AS objekt,
+                coalesce(v_arv1.proj, '')       AS proj,
+                coalesce(v_arv1.kood1, '')      AS kood1,
+                'LE-P'                          AS kood2,
+                coalesce(v_arv1.kood3, '')      AS kood3,
+                coalesce(v_arv1.kood4, '')      AS kood4,
+                '608'                           AS kood5,
+                'Ümardamine'                    as muud
             INTO v_journal;
             l_json_details = coalesce(l_json_details, '{}'::JSONB) || to_jsonb(v_journal);
 
