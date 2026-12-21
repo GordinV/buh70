@@ -28,7 +28,7 @@ DECLARE
     l_asutuse_tp TEXT    = '800599';
     l_laps_id    INTEGER;
     l_asutus_id  INTEGER;
-    l_vn text; -- lapse modul
+    l_vn         text; -- lapse modul
 BEGIN
 
     SELECT
@@ -36,7 +36,8 @@ BEGIN
         k.*,
         aa.tp,
         aa.konto,
-        (k.properties ->> 'kasusaaja_id')::INTEGER AS kasusaaja_id
+        (k.properties ->> 'kasusaaja_id')::INTEGER AS kasusaaja_id,
+        k.properties ->> 'lisa_selg'               as lisa_selg
     INTO v_vmk
     FROM
         docs.mk                      k
@@ -246,9 +247,15 @@ BEGIN
                              WHEN v_vmk1.kood1 = '09510' THEN 'Huvikoolitasu'
                              WHEN v_vmk1.kood1 = '09500' THEN 'Huvikoolitasu'
                              WHEN v_vmk1.kood1 = '08202' THEN 'Huviringitasu'
+                             WHEN v_vmk1.kood1 = '09212' THEN 'Eelkoolitasu'
                              ELSE lcSelg END;
 
             END IF;
+
+            -- если задан доп. веlgitus, прописываем его к проводке
+            if v_vmk.lisa_selg is not null and v_vmk.lisa_selg <> '' then
+                lcSelg = v_vmk.lisa_selg || ' ' || lcSelg;
+            end if;
 
 
             SELECT
@@ -264,15 +271,21 @@ BEGIN
             -- avans
             IF v_vmk.dokid IS NOT NULL AND exists
             (
-                SELECT id
-                FROM docs.avans1
-                WHERE parentid = v_vmk.dokid
+                SELECT
+                    id
+                FROM
+                    docs.avans1
+                WHERE
+                    parentid = v_vmk.dokid
             )
             THEN
                 v_journal.dok = (
-                                    SELECT number
-                                    FROM docs.avans1
-                                    WHERE parentid = v_vmk.dokid
+                                    SELECT
+                                        number
+                                    FROM
+                                        docs.avans1
+                                    WHERE
+                                        parentid = v_vmk.dokid
                                     LIMIT 1
                                 );
             END IF;
@@ -284,6 +297,7 @@ BEGIN
 
             IF (v_vmk.arvid IS NULL OR v_vmk.arvid = 0)
             THEN
+
                 SELECT
                     0                               AS id,
                     coalesce(v_vmk1.summa, 0)       AS summa,
@@ -321,7 +335,8 @@ BEGIN
                         coalesce(a1.kood2, '')                                    AS kood2,
                         coalesce(a1.kood3, '')                                    AS kood3,
                         coalesce(a1.kood4, '')                                    AS kood4,
-                        coalesce(a1.kood5, '')                                    AS kood5
+                        coalesce(a1.kood5, '')                                    AS kood5,
+                        coalesce(a1.objekt, '')                                   as objekt
                     FROM
                         docs.arv1               a1
                             INNER JOIN docs.arv a ON a.id = a1.parentid
@@ -373,7 +388,7 @@ BEGIN
                     v_journal.muud,
                     v_journal.dok,
                     v_journal.asutusid,
-                    l_vn as vn,
+                    l_vn     as vn,
                     json_mk1 AS "gridData"
                 INTO v_journal;
 

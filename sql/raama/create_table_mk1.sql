@@ -38,3 +38,6 @@ CREATE INDEX idx_mk1_nomidid ON docs.mk1 USING BTREE (nomid);
 
 ALTER TABLE docs.mk1
     ALTER COLUMN aa TYPE CHARACTER VARYING(27);
+
+CREATE INDEX IF NOT EXISTS idx_mk1_journalid
+    ON docs.mk1 USING BTREE (journalid);

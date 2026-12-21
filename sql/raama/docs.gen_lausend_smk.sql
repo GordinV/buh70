@@ -45,7 +45,8 @@ BEGIN
         k.*,
         aa.tp,
         aa.konto,
-        k.properties ->> 'tehingu_tyyp' AS tehingu_tyyp
+        k.properties ->> 'tehingu_tyyp' AS tehingu_tyyp,
+        k.properties ->> 'lisa_selg'    as lisa_selg
     INTO v_smk
     FROM
         docs.mk                      k
@@ -139,6 +140,8 @@ BEGIN
 
     -- koostame selg rea
     lcSelg = trim(v_dokprop.selg);
+
+
     IF (
            SELECT
                count(id)
@@ -192,7 +195,8 @@ BEGIN
             coalesce(n.properties ->> 'tegev', '')                                               AS n_tegev,
             coalesce(n.properties ->> 'konto', '')                                               AS n_konto,
             coalesce(n.properties ->> 'artikkel', '')                                            AS n_artikkel,
-            coalesce(n.properties ->> 'allikas', '')                                             AS n_allikas
+            coalesce(n.properties ->> 'allikas', '')                                             AS n_allikas,
+            a.tp as a_tp
         FROM
             docs.mk1                         k1
                 INNER JOIN libs.asutus       a ON a.id = k1.asutusid
@@ -302,6 +306,7 @@ BEGIN
                     - при tegevusala 09110 поставить Lasteaiatasu
                     - при tegevusala 08102 и 09510, 09500 поставить Huvikoolitasu
                     - при tegevusala 08202 (это в Ругодиве) поставить Huviringitasu
+                   09212 поставить Eelkoolitasu -- Калле, 11.11.2026
 */
                 lcSelg = CASE
                              WHEN v_smk1.kood1 = '09110' THEN 'Lasteaiatasu'
@@ -309,6 +314,7 @@ BEGIN
                              WHEN v_smk1.kood1 = '09510' THEN 'Huvikoolitasu'
                              WHEN v_smk1.kood1 = '09500' THEN 'Huvikoolitasu'
                              WHEN v_smk1.kood1 = '08202' THEN 'Huviringitasu'
+                             WHEN v_smk1.kood1 = '09212' THEN 'Eelkoolitasu'
                              ELSE lcSelg END;
 
                 IF v_smk.selg = 'Oppetasu algsaldo 2023'
@@ -442,6 +448,11 @@ BEGIN
                 lcAllikas = v_smk1.kood2;
             END IF;
 
+            if v_smk1.tp = '014001' then
+                -- K.Portnova case 21.12.2026
+                v_smk1.tp = v_smk1.a_tp;
+            end if;
+
             -- параметры для табличной части
 
             SELECT
@@ -479,6 +490,12 @@ BEGIN
                 -- есть корректирующая проводку строка аренды
                 l_json_details = coalesce(l_json_details, '[]'::JSONB)::JSONB || l_uur_json;
             END IF;
+
+            -- если задан доп. веlgitus, прописываем его к проводке
+            if v_smk.lisa_selg is not null and v_smk.lisa_selg <> '' then
+                lcSelg = v_smk.lisa_selg || ' ' || lcSelg;
+            end if;
+
 
             SELECT
                 coalesce(v_smk1.journalid, 0) AS id,

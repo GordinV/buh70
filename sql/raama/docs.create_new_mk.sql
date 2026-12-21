@@ -391,6 +391,7 @@ BEGIN
             a1.
                 parentid = v_arv.id
         ORDER BY
+            summa desc,
             kood5
           , kood2 DESC
           , kood1 DESC
